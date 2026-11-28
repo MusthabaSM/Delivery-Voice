@@ -351,6 +351,7 @@ export function RiderModeCockpit({
 
       {/* Central MapLibre GL JS Map */}
       <IndiranagarMap
+        orderId={activeOrder?.id ?? null}
         styleUrl={mapStyleUrl}
         network={mapContext.network}
         route={activeOrder?.route ?? null}

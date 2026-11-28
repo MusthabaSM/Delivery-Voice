@@ -165,11 +165,13 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
       ),
     ]);
 
+    let latestOrd: OrderRecord | null = null;
     if (delivRes.ok) {
       const d = (await delivRes.json()) as { orders: OrderRecord[]; sessions: SessionRow[] };
       setOrders(d.orders);
       setSessions(d.sessions);
-      const ord = d.orders.find((o) => o.id === targetOrderId) ?? d.orders[0];
+      const ord = d.orders.find((o) => o.id === targetOrderId) ?? d.orders[0] ?? null;
+      latestOrd = ord;
       const sess = ord ? d.sessions.find((s) => s.partner_id === ord.partnerId) : null;
       if (sess?.context_epoch) {
         contextEpochRef.current = sess.context_epoch;
@@ -218,6 +220,7 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
     if (inspectRes.ok) {
       setInspectData(await inspectRes.json());
     }
+    return latestOrd;
   }, [selectedOrderId, simProgressM]);
 
   useEffect(() => {
@@ -337,18 +340,24 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
   const sendSerializedNavigationTick = useCallback(
     async (
       progressOverride: number,
-      opts?: { parkedConfirmed?: boolean; speedKmh?: number; offRouteOverride?: boolean }
+      opts?: {
+        parkedConfirmed?: boolean;
+        speedKmh?: number;
+        offRouteOverride?: boolean;
+        orderOverride?: OrderRecord | null;
+      }
     ) => {
-      if (!activeOrder?.route || inFlightTickRef.current) return;
-      if (!['STOP_ACTIVATED', 'DESTINATION_ARRIVED'].includes(activeOrder.status)) return;
+      const targetOrder = opts?.orderOverride ?? activeOrder;
+      if (!targetOrder?.route || inFlightTickRef.current) return;
+      if (!['STOP_ACTIVATED', 'DESTINATION_ARRIVED'].includes(targetOrder.status)) return;
 
       inFlightTickRef.current = true;
       const reqSeq = ++tickSeqRef.current;
-      const reqCtx = activeContextKeyRef.current;
+      const reqCtx = `${targetOrder.partnerId}:${targetOrder.id}`;
       const reqEpoch = contextEpochRef.current;
 
       try {
-        const basePos = interpolatePositionAtProgress(activeOrder.route, progressOverride);
+        const basePos = interpolatePositionAtProgress(targetOrder.route, progressOverride);
         jitterSeedRef.current += 1;
         const gps = applySimulatedGpsModifiers(basePos, {
           jitterEnabled,
@@ -361,8 +370,8 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            orderId: activeOrder.id,
-            partnerId: activePartnerId,
+            orderId: targetOrder.id,
+            partnerId: targetOrder.partnerId,
             lat: gps.lat,
             lng: gps.lng,
             speedKmh: opts?.speedKmh ?? (activeSession?.safety_state === 'MOVING' ? 22 : 0),
@@ -380,7 +389,7 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
         }
         if (res.status === 409) {
           // Server epoch rejected stale request -> re-sync snapshots cleanly without mutating state
-          await loadBackendSnapshots(activeOrder.id, progressOverride);
+          await loadBackendSnapshots(targetOrder.id, progressOverride);
           return;
         }
         if (!res.ok) return;
@@ -407,7 +416,6 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
     },
     [
       activeOrder,
-      activePartnerId,
       activeSession?.preferred_language,
       activeSession?.safety_state,
       accuracyM,
@@ -522,16 +530,16 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ orderId, eventType }),
     });
-    await loadBackendSnapshots(orderId, 0);
+    const freshOrd = await loadBackendSnapshots(orderId, 0);
 
-    if (res.ok && (eventType === 'STOP_ACTIVATED' || eventType === 'DESTINATION_ARRIVED')) {
+    if (res.ok && freshOrd && (eventType === 'STOP_ACTIVATED' || eventType === 'DESTINATION_ARRIVED')) {
       const targetProgress = eventType === 'STOP_ACTIVATED' ? 0 : simProgressM;
-      setTimeout(() => {
-        void sendSerializedNavigationTick(targetProgress, {
-          parkedConfirmed: activeSession?.safety_state === 'SAFELY_PARKED',
-          speedKmh: activeSession?.safety_state === 'SAFELY_PARKED' ? 0 : 12,
-        });
-      }, 60);
+      activeContextKeyRef.current = `${freshOrd.partnerId}:${freshOrd.id}`;
+      void sendSerializedNavigationTick(targetProgress, {
+        parkedConfirmed: activeSession?.safety_state === 'SAFELY_PARKED',
+        speedKmh: activeSession?.safety_state === 'SAFELY_PARKED' ? 0 : 12,
+        orderOverride: freshOrd,
+      });
     }
   }
 

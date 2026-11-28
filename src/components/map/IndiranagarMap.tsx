@@ -1,47 +1,26 @@
 'use client';
 
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type * as maplibreglType from 'maplibre-gl';
-import { Compass, Layers, Wifi, WifiOff, AlertTriangle } from 'lucide-react';
+import { Compass, Layers, Maximize2, Wifi, WifiOff, AlertTriangle } from 'lucide-react';
 import type { ComputedRoute } from '@/lib/geo/routing/provider';
+import {
+  buildActiveRouteGeoJson,
+  buildDisplacementGeoJson,
+  buildNetworkNodesGeoJson,
+  buildNetworkRoadsGeoJson,
+  computeViewportBounds,
+  LOCAL_OFFLINE_STYLE,
+  type MapEligibleLandmark,
+  type MapManeuverMarker,
+  type MapNetworkData,
+} from '@/components/map/geojson-helpers';
 
-export interface MapNetworkData {
-  nodes: Array<{ id: string; label: string; lat: number; lng: number }>;
-  segments: Array<{
-    id: string;
-    roadName: string;
-    highwayType: string;
-    isOneWay: boolean;
-    forwardBearingDeg: number;
-    lengthM: number;
-    coordinates: [number, number][];
-  }>;
-}
-
-export interface MapEligibleLandmark {
-  landmarkId: string;
-  name: string;
-  category: string;
-  lat: number;
-  lng: number;
-  reliabilityState: string;
-  reliabilityLabel: string;
-  conflictWarning: boolean;
-}
-
-export interface MapManeuverMarker {
-  instructionId: string;
-  actionType: string;
-  landmarkName: string | null;
-  maneuverLat: number | null;
-  maneuverLng: number | null;
-  announceLat: number | null;
-  announceLng: number | null;
-  conflictWarning: boolean;
-}
+export type { MapEligibleLandmark, MapManeuverMarker, MapNetworkData };
 
 export interface IndiranagarMapProps {
+  orderId?: string | null;
   styleUrl: string;
   network: MapNetworkData | null;
   route: ComputedRoute | null;
@@ -61,21 +40,6 @@ export interface IndiranagarMapProps {
   onMapEngineStatus?: (status: 'online-tiles' | 'offline-geojson' | 'webgl-unavailable') => void;
 }
 
-const LOCAL_OFFLINE_STYLE: maplibreglType.StyleSpecification = {
-  version: 8,
-  name: 'DeliveryVoice Local GeoJSON Offline Fallback',
-  sources: {},
-  layers: [
-    {
-      id: 'offline-background',
-      type: 'background',
-      paint: {
-        'background-color': '#eef2f6',
-      },
-    },
-  ],
-};
-
 function hasWebGlSupport(): boolean {
   if (typeof document === 'undefined') return false;
   try {
@@ -86,23 +50,29 @@ function hasWebGlSupport(): boolean {
   }
 }
 
-function createPinElement(colorHex: string, title: string, glyph: string, ringHex = '#ffffff'): HTMLElement {
+function createPinElement(
+  colorHex: string,
+  title: string,
+  glyph: string,
+  compactCaption = title,
+  ringHex = '#ffffff'
+): HTMLElement {
   const wrap = document.createElement('div');
-  wrap.className = 'flex flex-col items-center pointer-events-auto';
+  wrap.className = 'flex flex-col items-center pointer-events-auto select-none';
   wrap.title = title;
 
   const badge = document.createElement('div');
   badge.style.backgroundColor = colorHex;
   badge.style.border = `2px solid ${ringHex}`;
-  badge.style.boxShadow = '0 2px 6px rgba(15,23,42,0.35)';
+  badge.style.boxShadow = '0 2px 6px rgba(15,23,42,0.4)';
   badge.className =
     'flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-bold text-white';
   badge.textContent = glyph;
 
   const caption = document.createElement('span');
   caption.className =
-    'mt-0.5 max-w-[140px] truncate rounded bg-slate-900/90 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow';
-  caption.textContent = title;
+    'mt-0.5 max-w-[130px] truncate rounded bg-slate-900/90 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow';
+  caption.textContent = compactCaption;
 
   wrap.appendChild(badge);
   wrap.appendChild(caption);
@@ -114,6 +84,7 @@ function createRiderArrowElement(bearingDeg: number, offRoute: boolean): HTMLEle
   outer.className = 'flex items-center justify-center';
   outer.style.width = '34px';
   outer.style.height = '34px';
+  outer.title = 'Simulated Rider';
 
   const ring = document.createElement('div');
   ring.style.width = '30px';
@@ -131,6 +102,7 @@ function createRiderArrowElement(bearingDeg: number, offRoute: boolean): HTMLEle
 }
 
 export function IndiranagarMap({
+  orderId,
   styleUrl,
   network,
   route,
@@ -149,13 +121,176 @@ export function IndiranagarMap({
   const markersRef = useRef<maplibreglType.Marker[]>([]);
   const riderMarkerRef = useRef<maplibreglType.Marker | null>(null);
 
-  const [followRider, setFollowRider] = useState(true);
+  const styleReadyRef = useRef(false);
+  const currentStyleKindRef = useRef<'online' | 'offline'>(forceOfflineGeoJson ? 'offline' : 'online');
+  const lastFittedKeyRef = useRef<string>('');
+  const latestDataRef = useRef({
+    network,
+    route,
+    pickup,
+    customerPin,
+    observedEntrance,
+    landmarks,
+    maneuverMarkers,
+    riderPosition,
+    forceOfflineGeoJson,
+  });
+
+  latestDataRef.current = {
+    network,
+    route,
+    pickup,
+    customerPin,
+    observedEntrance,
+    landmarks,
+    maneuverMarkers,
+    riderPosition,
+    forceOfflineGeoJson,
+  };
+
+  const [followRider, setFollowRider] = useState(false);
   const [engineMode, setEngineMode] = useState<'online-tiles' | 'offline-geojson' | 'webgl-unavailable'>(
     forceOfflineGeoJson ? 'offline-geojson' : 'online-tiles'
   );
   const [styleLoadedVersion, setStyleLoadedVersion] = useState(0);
 
-  // Build initial MapLibre instance + handle tile/style load failure -> Local GeoJSON fallback
+  const syncCustomSourcesAndLayers = useCallback((map: maplibreglType.Map, mode: 'online-tiles' | 'offline-geojson') => {
+    if (!styleReadyRef.current) return;
+    try {
+      if (!map.getStyle()?.layers) return;
+    } catch {
+      return;
+    }
+
+    const { network: net, route: rt, customerPin: cp, observedEntrance: oe } = latestDataRef.current;
+
+    const roadsData = buildNetworkRoadsGeoJson(net);
+    const nodesData = buildNetworkNodesGeoJson(net);
+    const routeData = buildActiveRouteGeoJson(rt);
+    const diffData = buildDisplacementGeoJson(cp, oe);
+
+    const upsertGeoJsonLayer = (
+      sourceId: string,
+      data: GeoJSON.FeatureCollection,
+      layers: maplibreglType.LayerSpecification[]
+    ) => {
+      const existing = map.getSource(sourceId) as maplibreglType.GeoJSONSource | undefined;
+      if (existing) {
+        existing.setData(data);
+        for (const layerSpec of layers) {
+          if (!map.getLayer(layerSpec.id)) {
+            map.addLayer(layerSpec);
+          }
+        }
+      } else {
+        map.addSource(sourceId, { type: 'geojson', data });
+        for (const layerSpec of layers) {
+          map.addLayer(layerSpec);
+        }
+      }
+    };
+
+    const isOffline = mode === 'offline-geojson';
+
+    upsertGeoJsonLayer('dv-roads', roadsData, [
+      {
+        id: 'dv-roads-casing',
+        type: 'line',
+        source: 'dv-roads',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': isOffline ? '#cbd5e1' : '#e2e8f0',
+          'line-width': isOffline ? 9 : 7,
+          'line-opacity': isOffline ? 0.95 : 0.65,
+        },
+      },
+      {
+        id: 'dv-roads-layer',
+        type: 'line',
+        source: 'dv-roads',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': isOffline ? '#475569' : '#334155',
+          'line-width': isOffline ? 5 : 4,
+          'line-opacity': isOffline ? 0.9 : 0.75,
+        },
+      },
+    ]);
+
+    upsertGeoJsonLayer('dv-nodes', nodesData, [
+      {
+        id: 'dv-nodes-layer',
+        type: 'circle',
+        source: 'dv-nodes',
+        paint: {
+          'circle-radius': isOffline ? 3.5 : 2.5,
+          'circle-color': '#64748b',
+          'circle-stroke-color': '#ffffff',
+          'circle-stroke-width': 1,
+        },
+      },
+    ]);
+
+    upsertGeoJsonLayer('dv-route', routeData, [
+      {
+        id: 'dv-route-casing',
+        type: 'line',
+        source: 'dv-route',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': '#ffffff',
+          'line-width': 10,
+          'line-opacity': 0.95,
+        },
+      },
+      {
+        id: 'dv-route-layer',
+        type: 'line',
+        source: 'dv-route',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': '#2563eb',
+          'line-width': 6,
+          'line-opacity': 0.98,
+        },
+      },
+    ]);
+
+    upsertGeoJsonLayer('dv-pin-diff', diffData, [
+      {
+        id: 'dv-pin-diff-layer',
+        type: 'line',
+        source: 'dv-pin-diff',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': oe?.conflictWarning ? '#e11d48' : '#059669',
+          'line-width': 3,
+          'line-dasharray': [2, 2],
+        },
+      },
+    ]);
+  }, []);
+
+  const fitMapToCorridor = useCallback((map: maplibreglType.Map) => {
+    const { network: net, route: rt, pickup: pk, customerPin: cp, observedEntrance: oe, landmarks: lms } =
+      latestDataRef.current;
+    const bounds = computeViewportBounds({
+      network: net,
+      route: rt,
+      pickup: pk,
+      customerPin: cp,
+      observedEntrance: oe,
+      landmarks: lms,
+    });
+    if (!bounds) return;
+    map.fitBounds(bounds, {
+      padding: { top: 46, bottom: 54, left: 48, right: 64 },
+      maxZoom: 16.0,
+      duration: 260,
+    });
+  }, []);
+
+  // Initialize MapLibre ONCE per styleUrl with self-hosted MapLibre v6 worker URL
   useEffect(() => {
     let cancelled = false;
     let loadTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -167,38 +302,50 @@ export function IndiranagarMap({
       return;
     }
 
-    const desiredOffline = forceOfflineGeoJson;
-    setEngineMode(desiredOffline ? 'offline-geojson' : 'online-tiles');
+    const startOffline = latestDataRef.current.forceOfflineGeoJson;
+    currentStyleKindRef.current = startOffline ? 'offline' : 'online';
+    styleReadyRef.current = false;
+    setEngineMode(startOffline ? 'offline-geojson' : 'online-tiles');
 
     void import('maplibre-gl').then((mod) => {
       if (cancelled || !containerRef.current) return;
       const maplibregl = mod;
       maplibreRef.current = maplibregl;
 
+      // Critical Next.js Turbopack fix: point MapLibre v6 Web Worker explicitly
+      // at the self-hosted static worker module under /vendor/maplibre-gl-worker.mjs
+      try {
+        maplibregl.setWorkerUrl(new URL('/vendor/maplibre-gl-worker.mjs', window.location.origin).href);
+      } catch {
+        maplibregl.setWorkerUrl('/vendor/maplibre-gl-worker.mjs');
+      }
+
       try {
         const map = new maplibregl.Map({
           container: containerRef.current,
-          style: desiredOffline ? LOCAL_OFFLINE_STYLE : styleUrl,
-          center: [riderPosition.lng || 77.642774, riderPosition.lat || 12.972058],
-          zoom: 16.4,
+          style: startOffline ? LOCAL_OFFLINE_STYLE : styleUrl,
+          center: [77.642774, 12.972058],
+          zoom: 15.5,
           attributionControl: false,
         });
         mapRef.current = map;
 
         const switchToOffline = () => {
-          if (cancelled || mapRef.current !== map) return;
+          if (cancelled || mapRef.current !== map || currentStyleKindRef.current === 'offline') return;
+          currentStyleKindRef.current = 'offline';
+          styleReadyRef.current = false;
           setEngineMode('offline-geojson');
           onMapEngineStatus?.('offline-geojson');
           try {
-            map.setStyle(LOCAL_OFFLINE_STYLE);
+            map.setStyle(LOCAL_OFFLINE_STYLE, { diff: false });
           } catch {
-            // Already handling fallback
+            // Ignore duplicate transition
           }
         };
 
-        if (!desiredOffline) {
+        if (!startOffline) {
           loadTimeout = setTimeout(() => {
-            if (!map.isStyleLoaded()) {
+            if (!styleReadyRef.current) {
               switchToOffline();
             }
           }, 4000);
@@ -210,22 +357,32 @@ export function IndiranagarMap({
           setFollowRider(false);
         });
 
-        map.on('error', () => {
-          if (!desiredOffline && !map.isStyleLoaded()) {
+        map.on('error', (ev) => {
+          const errMsg = String((ev as { error?: { message?: string } })?.error?.message ?? '');
+          if (
+            currentStyleKindRef.current === 'online' &&
+            (!styleReadyRef.current || /style|failed to fetch|worker|network/i.test(errMsg))
+          ) {
             switchToOffline();
           }
         });
 
         map.on('style.load', () => {
-          if (cancelled) return;
+          if (cancelled || mapRef.current !== map) return;
           if (loadTimeout) {
             clearTimeout(loadTimeout);
             loadTimeout = null;
           }
-          if (!desiredOffline && map.getStyle().name !== LOCAL_OFFLINE_STYLE.name) {
-            setEngineMode('online-tiles');
-            onMapEngineStatus?.('online-tiles');
-          }
+          styleReadyRef.current = true;
+          const styleName = map.getStyle()?.name;
+          const mode: 'online-tiles' | 'offline-geojson' =
+            currentStyleKindRef.current === 'offline' || styleName === LOCAL_OFFLINE_STYLE.name
+              ? 'offline-geojson'
+              : 'online-tiles';
+          setEngineMode(mode);
+          onMapEngineStatus?.(mode);
+          syncCustomSourcesAndLayers(map, mode);
+          fitMapToCorridor(map);
           setStyleLoadedVersion((v) => v + 1);
         });
       } catch {
@@ -237,6 +394,7 @@ export function IndiranagarMap({
     return () => {
       cancelled = true;
       if (loadTimeout) clearTimeout(loadTimeout);
+      styleReadyRef.current = false;
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
       riderMarkerRef.current?.remove();
@@ -244,99 +402,39 @@ export function IndiranagarMap({
       mapRef.current?.remove();
       mapRef.current = null;
     };
-    // Only re-instantiate MapLibre when style URL or explicit offline toggle changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [styleUrl, forceOfflineGeoJson]);
+  }, [styleUrl]);
 
-  // Synchronize GeoJSON sources/layers whenever style, network, route, or destination changes
+  // Switch between Online Vector Tiles and Offline GeoJSON Fallback cleanly preserving all layers
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded() || engineMode === 'webgl-unavailable') return;
+    if (!map || engineMode === 'webgl-unavailable') return;
+    const targetKind: 'online' | 'offline' = forceOfflineGeoJson ? 'offline' : 'online';
+    if (currentStyleKindRef.current === targetKind) return;
 
-    const roadGeoJson: GeoJSON.FeatureCollection = {
-      type: 'FeatureCollection',
-      features: (network?.segments ?? []).map((seg) => ({
-        type: 'Feature',
-        properties: { id: seg.id, roadName: seg.roadName, isOneWay: seg.isOneWay },
-        geometry: { type: 'LineString', coordinates: seg.coordinates },
-      })),
-    };
+    currentStyleKindRef.current = targetKind;
+    styleReadyRef.current = false;
+    setEngineMode(targetKind === 'offline' ? 'offline-geojson' : 'online-tiles');
+    onMapEngineStatus?.(targetKind === 'offline' ? 'offline-geojson' : 'online-tiles');
+    map.setStyle(targetKind === 'offline' ? LOCAL_OFFLINE_STYLE : styleUrl, { diff: false });
+  }, [forceOfflineGeoJson, styleUrl, engineMode, onMapEngineStatus]);
 
-    const routeGeoJson: GeoJSON.FeatureCollection = {
-      type: 'FeatureCollection',
-      features:
-        route && route.polyline.length >= 2
-          ? [
-              {
-                type: 'Feature',
-                properties: { lengthM: route.totalLengthM },
-                geometry: { type: 'LineString', coordinates: route.polyline },
-              },
-            ]
-          : [],
-    };
+  // Synchronize GeoJSON sources/layers whenever data or style changes
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current || engineMode === 'webgl-unavailable') return;
+    syncCustomSourcesAndLayers(map, engineMode);
 
-    const displacementGeoJson: GeoJSON.FeatureCollection = {
-      type: 'FeatureCollection',
-      features:
-        customerPin && observedEntrance
-          ? [
-              {
-                type: 'Feature',
-                properties: {},
-                geometry: {
-                  type: 'LineString',
-                  coordinates: [
-                    [customerPin.lng, customerPin.lat],
-                    [observedEntrance.lng, observedEntrance.lat],
-                  ],
-                },
-              },
-            ]
-          : [],
-    };
-
-    const upsertLineLayer = (
-      sourceId: string,
-      layerId: string,
-      data: GeoJSON.FeatureCollection,
-      paint: maplibreglType.LineLayerSpecification['paint']
-    ) => {
-      const existingSrc = map.getSource(sourceId) as maplibreglType.GeoJSONSource | undefined;
-      if (existingSrc) {
-        existingSrc.setData(data);
-      } else {
-        map.addSource(sourceId, { type: 'geojson', data });
-        map.addLayer({
-          id: layerId,
-          type: 'line',
-          source: sourceId,
-          layout: { 'line-join': 'round', 'line-cap': 'round' },
-          paint,
-        });
+    const routeSig = `${orderId ?? 'none'}:${route?.steps.length ?? 0}:${route?.totalLengthM ?? 0}:${Boolean(network?.segments.length)}`;
+    if (routeSig !== lastFittedKeyRef.current && (network?.segments.length || route?.polyline.length)) {
+      lastFittedKeyRef.current = routeSig;
+      if (!followRider) {
+        fitMapToCorridor(map);
       }
-    };
+    }
+  }, [orderId, network, route, customerPin, observedEntrance, engineMode, styleLoadedVersion, followRider, syncCustomSourcesAndLayers, fitMapToCorridor]);
 
-    upsertLineLayer('dv-roads', 'dv-roads-layer', roadGeoJson, {
-      'line-color': engineMode === 'offline-geojson' ? '#94a3b8' : '#64748b',
-      'line-width': engineMode === 'offline-geojson' ? 5 : 4,
-      'line-opacity': engineMode === 'offline-geojson' ? 0.55 : 0.45,
-    });
-
-    upsertLineLayer('dv-route', 'dv-route-layer', routeGeoJson, {
-      'line-color': '#2563eb',
-      'line-width': 6,
-      'line-opacity': 0.92,
-    });
-
-    upsertLineLayer('dv-pin-diff', 'dv-pin-diff-layer', displacementGeoJson, {
-      'line-color': observedEntrance?.conflictWarning ? '#e11d48' : '#059669',
-      'line-width': 2.5,
-      'line-dasharray': [2, 2],
-    });
-  }, [network, route, customerPin, observedEntrance, engineMode, styleLoadedVersion]);
-
-  // Synchronize contextual markers (Pickup, Customer Pin, Observed Entrance, Landmarks, Maneuvers)
+  // Synchronize contextual DOM markers (independent of WebGL tile download completion!)
   useEffect(() => {
     const map = mapRef.current;
     const maplibregl = maplibreRef.current;
@@ -348,7 +446,7 @@ export function IndiranagarMap({
     if (pickup) {
       markersRef.current.push(
         new maplibregl.Marker({
-          element: createPinElement('#334155', `Pickup: ${pickup.label}`, 'P'),
+          element: createPinElement('#334155', `Pickup: ${pickup.label}`, 'P', 'Pickup Hub'),
           anchor: 'top',
         })
           .setLngLat([pickup.lng, pickup.lat])
@@ -359,7 +457,7 @@ export function IndiranagarMap({
     if (customerPin) {
       markersRef.current.push(
         new maplibregl.Marker({
-          element: createPinElement('#d97706', 'Customer-Provided Pin', 'C'),
+          element: createPinElement('#d97706', 'Customer-Provided Map Pin', 'C', 'Customer Pin'),
           anchor: 'bottom',
         })
           .setLngLat([customerPin.lng, customerPin.lat])
@@ -376,7 +474,8 @@ export function IndiranagarMap({
             observedEntrance.description
               ? `${observedEntrance.reliabilityLabel}: ${observedEntrance.description}`
               : observedEntrance.reliabilityLabel,
-            observedEntrance.conflictWarning ? '!' : 'E'
+            observedEntrance.conflictWarning ? '!' : 'E',
+            observedEntrance.conflictWarning ? 'Entrance Conflict' : 'Observed Entrance'
           ),
           anchor: 'top',
         })
@@ -391,7 +490,8 @@ export function IndiranagarMap({
           element: createPinElement(
             lm.conflictWarning ? '#e11d48' : '#0f766e',
             `${lm.name} (${lm.reliabilityLabel})`,
-            'L'
+            'L',
+            lm.name
           ),
           anchor: 'bottom',
         })
@@ -407,7 +507,8 @@ export function IndiranagarMap({
             element: createPinElement(
               mm.conflictWarning ? '#e11d48' : '#2563eb',
               `${mm.actionType}${mm.landmarkName ? ` @ ${mm.landmarkName}` : ''}`,
-              mm.actionType.includes('RIGHT') ? 'R' : mm.actionType.includes('LEFT') ? 'L' : '↑'
+              mm.actionType.includes('RIGHT') ? 'R' : mm.actionType.includes('LEFT') ? 'L' : '↑',
+              mm.actionType.replace('TURN_', 'Turn ')
             ),
             anchor: 'center',
           })
@@ -447,10 +548,11 @@ export function IndiranagarMap({
     if (followRider) {
       map.easeTo({
         center: [riderPosition.lng, riderPosition.lat],
+        zoom: Math.max(map.getZoom(), 16.0),
         duration: 220,
       });
     }
-  }, [riderPosition.lat, riderPosition.lng, riderPosition.bearingDeg, riderPosition.offRoute, followRider, engineMode]);
+  }, [riderPosition.lat, riderPosition.lng, riderPosition.bearingDeg, riderPosition.offRoute, followRider, engineMode, styleLoadedVersion]);
 
   if (engineMode === 'webgl-unavailable') {
     return (
@@ -490,17 +592,31 @@ export function IndiranagarMap({
         )}
       </div>
 
-      {/* Top Right Recenter Control */}
+      {/* Top Right Framing Controls */}
       <div className="absolute right-2.5 top-2.5 flex gap-1.5">
         <button
           type="button"
           onClick={() => {
-            setFollowRider(true);
-            mapRef.current?.easeTo({
-              center: [riderPosition.lng, riderPosition.lat],
-              zoom: 16.6,
-              duration: 280,
-            });
+            setFollowRider(false);
+            if (mapRef.current) fitMapToCorridor(mapRef.current);
+          }}
+          className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 bg-white/95 px-2.5 py-1 text-xs font-semibold text-slate-800 shadow-sm hover:bg-slate-50"
+        >
+          <Maximize2 className="h-3.5 w-3.5" />
+          Fit Route
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const next = !followRider;
+            setFollowRider(next);
+            if (next) {
+              mapRef.current?.easeTo({
+                center: [riderPosition.lng, riderPosition.lat],
+                zoom: 16.0,
+                duration: 280,
+              });
+            }
           }}
           className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold shadow-sm ${
             followRider
@@ -509,7 +625,7 @@ export function IndiranagarMap({
           }`}
         >
           <Compass className="h-3.5 w-3.5" />
-          {followRider ? 'Following' : 'Recenter'}
+          {followRider ? 'Following' : 'Follow'}
         </button>
       </div>
 

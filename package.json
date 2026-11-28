@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev -H 0.0.0.0 -p 3000",
-    "build": "next build",
+    "dev": "node scripts/sync-maplibre-worker.mjs && next dev -H 0.0.0.0 -p 3000",
+    "build": "node scripts/sync-maplibre-worker.mjs && next build",
     "start": "HOSTNAME=0.0.0.0 PORT=3000 node .next/standalone/server.js",
     "migrate": "node scripts/migrate.mjs",
     "seed": "node scripts/seed.mjs",

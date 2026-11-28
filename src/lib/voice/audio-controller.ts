@@ -90,7 +90,10 @@ export class VoicePlaybackController {
     if (this.activeAudio) {
       try {
         this.activeAudio.pause();
-        this.activeAudio.src = '';
+        this.activeAudio.onended = null;
+        this.activeAudio.onerror = null;
+        this.activeAudio.removeAttribute('src');
+        this.activeAudio.load();
       } catch {
         // Ignore
       }
@@ -294,7 +297,18 @@ export class VoicePlaybackController {
           const cleanup = () => {
             clearTimeout(timer);
             this.activePlayResolve = null;
-            if (this.activeAudio === audio) this.activeAudio = null;
+            if (this.activeAudio === audio) {
+              try {
+                audio.pause();
+                audio.onended = null;
+                audio.onerror = null;
+                audio.removeAttribute('src');
+                audio.load();
+              } catch {
+                // Ignore
+              }
+              this.activeAudio = null;
+            }
             if (this.activeAudioUrl === url) {
               URL.revokeObjectURL(url);
               this.activeAudioUrl = null;

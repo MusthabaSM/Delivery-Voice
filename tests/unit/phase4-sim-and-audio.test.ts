@@ -1,4 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import {
+  buildActiveRouteGeoJson,
+  buildDisplacementGeoJson,
+  buildNetworkNodesGeoJson,
+  buildNetworkRoadsGeoJson,
+  computeViewportBounds,
+  LOCAL_OFFLINE_STYLE,
+} from '@/components/map/geojson-helpers';
 import type { ComputedRoute } from '@/lib/geo/routing/provider';
 import {
   advanceSimulatedProgressM,
@@ -169,5 +177,62 @@ describe('Phase 4 Route-Geometry GPS Simulator & Single Audio Playback Controlle
     const drained = await ctrl.queue.drain({ play: playSpy });
     expect(playSpy).not.toHaveBeenCalled();
     expect(drained).toHaveLength(0);
+  });
+
+  it('Check map GeoJSON helpers: preserves [lng, lat] ordering, zero-external offline style, and fits corridor + route bounds', () => {
+    expect(LOCAL_OFFLINE_STYLE.sources).toEqual({});
+    expect((LOCAL_OFFLINE_STYLE as unknown as Record<string, unknown>).glyphs).toBeUndefined();
+    expect((LOCAL_OFFLINE_STYLE as unknown as Record<string, unknown>).sprite).toBeUndefined();
+
+    const roads = buildNetworkRoadsGeoJson({
+      nodes: [{ id: 'N1', label: 'Node 1', lat: 12.972, lng: 77.641 }],
+      segments: [
+        {
+          id: 'S1',
+          roadName: '9th Main Rd',
+          highwayType: 'residential',
+          isOneWay: false,
+          forwardBearingDeg: 88,
+          lengthM: 120,
+          coordinates: [
+            [77.641239, 12.972019],
+            [77.642349, 12.972047],
+          ],
+        },
+      ],
+    });
+    expect(roads.features).toHaveLength(1);
+    expect(roads.features[0].geometry.type).toBe('LineString');
+    // RFC 7946 [lng, lat] check
+    expect((roads.features[0].geometry as GeoJSON.LineString).coordinates[0][0]).toBeGreaterThan(77);
+    expect((roads.features[0].geometry as GeoJSON.LineString).coordinates[0][1]).toBeLessThan(15);
+
+    const nodes = buildNetworkNodesGeoJson({
+      nodes: [{ id: 'N1', label: 'Node 1', lat: 12.972, lng: 77.641 }],
+      segments: [],
+    });
+    expect(nodes.features).toHaveLength(1);
+
+    const routeGj = buildActiveRouteGeoJson(SAMPLE_ROUTE);
+    expect(routeGj.features).toHaveLength(1);
+    expect((routeGj.features[0].geometry as GeoJSON.LineString).coordinates.length).toBeGreaterThan(2);
+
+    const diffGj = buildDisplacementGeoJson(
+      { lat: 12.97141, lng: 77.64415 },
+      { lat: 12.971664, lng: 77.64402 }
+    );
+    expect(diffGj.features).toHaveLength(1);
+
+    const bounds = computeViewportBounds({
+      network: null,
+      route: SAMPLE_ROUTE,
+      pickup: { lat: 12.972019, lng: 77.641239 },
+      customerPin: { lat: 12.971664, lng: 77.64402 },
+      observedEntrance: null,
+      landmarks: [],
+    });
+    expect(bounds).not.toBeNull();
+    expect(bounds![0][0]).toBeLessThanOrEqual(77.641239);
+    expect(bounds![1][0]).toBeGreaterThanOrEqual(77.64402);
   });
 });
