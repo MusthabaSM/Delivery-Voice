@@ -8,8 +8,9 @@
     "start": "HOSTNAME=0.0.0.0 PORT=3000 node .next/standalone/server.js",
     "migrate": "node scripts/migrate.mjs",
     "seed": "node scripts/seed.mjs",
-    "test": "vitest run",
-    "test:unit": "vitest run tests/unit"
+    "test": "vitest run tests/unit && node scripts/run-integration-tests.mjs",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "node scripts/run-integration-tests.mjs"
   },
   "dependencies": {
     "lucide-react": "1.83.0",

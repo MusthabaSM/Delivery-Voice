@@ -51,6 +51,7 @@ export async function resetAndReseedDemoDatabase(client: PoolClient): Promise<Re
       route_instructions,
       landmarks,
       voice_contributions,
+      partner_sessions,
       delivery_lifecycle_events,
       delivery_orders,
       external_platform_mappings,
@@ -94,6 +95,10 @@ export async function resetAndReseedDemoDatabase(client: PoolClient): Promise<Re
     await client.query(
       `INSERT INTO delivery_partners (id, display_name, preferred_language) VALUES ($1, $2, $3)`,
       [p.id, p.name, p.lang]
+    );
+    await client.query(
+      `INSERT INTO partner_sessions (partner_id, safety_state, speed_kmh) VALUES ($1, 'MOVING', 0)`,
+      [p.id]
     );
   }
 

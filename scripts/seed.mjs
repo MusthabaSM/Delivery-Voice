@@ -92,6 +92,12 @@ async function runSeed() {
          ON CONFLICT (id) DO NOTHING`,
         [p.id, p.name, p.lang]
       );
+      await client.query(
+        `INSERT INTO partner_sessions (partner_id, safety_state, speed_kmh)
+         VALUES ($1, 'MOVING', 0)
+         ON CONFLICT (partner_id) DO NOTHING`,
+        [p.id]
+      );
     }
 
     for (const a of baseline.addresses) {
