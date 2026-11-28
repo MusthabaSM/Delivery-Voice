@@ -132,3 +132,20 @@
 | **PostGIS Integration Tests** | Real SQL migrations, `pg_trgm` + `ST_DWithin` candidate queries, entrance vs customer pin separation, segment connectivity retrieval, conflict preservation (`memory_validations`), single-active-stop constraint, Demo Reset idempotency | `npm run test:integration` |
 | **Container & Cold-Start Verification** | Zero-key `docker compose down -v && docker compose up --build`, healthcheck readiness, `espeak-ng` WAV response, `next build` without DB | `docker compose down -v && docker compose up --build -d` + `curl -f http://localhost:3000/api/health` |
 | **Manual Windows + WSL2 Verification** | Browser access at `http://localhost:3000`, Wispr Flow dictation capture freeze, Browser TTS / `eSpeak NG` playback, offline GeoJSON fallback | Manual checklist in Phase 4 & 5 |
+
+---
+
+## 3. Phase 1 Manual & Runtime Verification Log (Nov 28, 2026)
+
+### 3.1 Manual Windows Browser & Wispr Flow Results
+- **Windows-to-WSL2 Connectivity (`http://localhost:3000`):** PASSED.
+- **Wispr Flow English Dictation:** PASSED (clean text capture into focus-managed textarea).
+- **Wispr Flow Tamil / Code-Mixed Dictation:** PASSED.
+- **Browser Tamil `SpeechRecognition`:** PASSED.
+- **Browser English & Hindi TTS (`speechSynthesis`):** Very clear.
+- **Browser Tamil TTS (`speechSynthesis`):** No Tamil regional voice pack installed on Windows test browser (confirms why containerized `eSpeak NG` WAV fallback is necessary for Tamil).
+- **Initial `eSpeak NG` (`--stdout`) Playback:** Audible across English, Tamil, and Hindi, but exhibited significant stuttering in browser and Windows Media Player.
+
+### 3.2 Root Cause & Resolution of `eSpeak NG` WAV Header Bug
+- **Root Cause Verified Inside Container:** Running `espeak-ng --stdout` writes to a non-seekable pipe and therefore leaves streaming placeholder sizes in the WAV header (`RIFF` size `0x7ffff024` = `2,147,479,588`, `data` size `0x7ffff000` = `2,147,479,552`, declaring ~13.5 hours at 22050 Hz / 44,100 B/s) on a `193,452`-byte (~4.39 s) file, causing browser `<audio>` and Windows Media Player buffering/seeking stutter.
+- **Fix Implemented:** Switched `synthesizeEspeakWav` to write via `espeak-ng -w <tempWavPath>` inside an isolated `mkdtemp` directory (with guaranteed cleanup in `finally`), plus `finalizeAndInspectWav` to verify/repair `RIFF` (`length - 8`) and `data` (`length - (dataOffset + 8)`) sizes and validate finite duration bounds while retaining all input length, language allowlist, timeout, concurrency, and CLI option-injection guards.

@@ -782,7 +782,7 @@ export interface SpeechOutputProvider {
 - **Audio Delivery Chain:**
   1. Probe `window.speechSynthesis.getVoices()` on client mount; check presence of `ta-IN`, `hi-IN`, `en-IN` voices and render a transparent voice availability badge (e.g., `ta-IN browser voice missing → using eSpeak NG WAV fallback`).
   2. If matching browser voice exists and speech succeeds, play via `speechSynthesis`.
-  3. Otherwise automatically invoke `POST /api/voice/tts/espeak` which executes `execFile('espeak-ng', ['-v', voice, '-s', '150', '--stdout', '--', text])` inside the container (enforcing strict `en|ta|hi` allowlist, max text length `300`, `5s` timeout, concurrency cap, and anti-option-injection validation) and plays the returned `audio/wav` via `<audio>`.
+  3. Otherwise automatically invoke `POST /api/voice/tts/espeak` which executes `execFile('espeak-ng', ['-v', voice, '-s', '150', '-w', tempWavPath, '--', text])` inside a per-request temp directory (avoiding `--stdout` streaming placeholder sizes `0x7ffff000` that declare ~13.5h duration and cause playback stutter), repairs/validates RIFF & `data` chunk byte sizes, enforces strict `en|ta|hi` allowlist, max text length `300`, `5s` timeout, concurrency cap, and anti-option-injection validation, and plays the returned `audio/wav` via `<audio>`.
 
 ---
 

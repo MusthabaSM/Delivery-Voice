@@ -26,14 +26,16 @@ export async function POST(request: Request) {
   }
 
   try {
-    const wav = await synthesizeEspeakWav(parsed.data.lang, parsed.data.text);
-    return new NextResponse(new Uint8Array(wav), {
+    const { wavBuffer, meta } = await synthesizeEspeakWav(parsed.data.lang, parsed.data.text);
+    return new NextResponse(new Uint8Array(wavBuffer), {
       status: 200,
       headers: {
         'Content-Type': 'audio/wav',
-        'Content-Length': String(wav.length),
+        'Content-Length': String(wavBuffer.length),
         'Cache-Control': 'no-store',
         'X-TTS-Provider': 'espeak-ng',
+        'X-Audio-Sample-Rate': String(meta.sampleRate),
+        'X-Audio-Duration-Seconds': meta.durationSeconds.toFixed(3),
       },
     });
   } catch (err) {
