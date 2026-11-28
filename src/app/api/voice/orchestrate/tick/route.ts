@@ -16,6 +16,7 @@ const TickSchema = z.object({
   accuracyM: z.number().positive().max(150),
   parkedConfirmed: z.boolean().default(false),
   targetLang: SupportedVoiceLanguageSchema.optional(),
+  expectedEpoch: z.number().int().positive().optional(),
 });
 
 export async function POST(request: Request) {

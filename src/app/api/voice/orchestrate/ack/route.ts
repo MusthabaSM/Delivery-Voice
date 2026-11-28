@@ -8,9 +8,19 @@ export const dynamic = 'force-dynamic';
 const AckSchema = z.object({
   orderId: z.string().uuid(),
   cueKey: z.string().min(1).max(200),
-  outcome: z.enum(['QUEUED', 'PLAYING', 'SPOKEN', 'FAILED', 'EXPIRED']),
+  outcome: z.enum([
+    'QUEUED',
+    'PLAYING',
+    'SPOKEN',
+    'FAILED',
+    'CANCELLED',
+    'TEXT_ONLY',
+    'BLOCKED_AUTOPLAY',
+    'EXPIRED',
+  ]),
   progressM: z.number().min(0),
   failureReason: z.string().max(300).nullable().optional(),
+  expectedEpoch: z.number().int().positive().optional(),
 });
 
 export async function POST(request: Request) {
@@ -29,6 +39,6 @@ export async function POST(request: Request) {
     );
   }
 
-  await withTransaction((client) => acknowledgeCuePlaybackLifecycle(client, parsed.data));
-  return NextResponse.json({ ok: true }, { status: 200 });
+  const res = await withTransaction((client) => acknowledgeCuePlaybackLifecycle(client, parsed.data));
+  return NextResponse.json({ ok: !res.skippedStale, skippedStale: res.skippedStale }, { status: 200 });
 }

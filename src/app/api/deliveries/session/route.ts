@@ -14,6 +14,7 @@ const SessionUpdateSchema = z.object({
   bearingDeg: z.number().min(0).max(360).optional(),
   segmentId: z.string().max(80).nullable().optional(),
   routeProgressM: z.number().min(0).optional(),
+  preferredLanguage: z.enum(['en', 'ta', 'hi', 'tanglish', 'hinglish']).optional(),
 });
 
 export async function POST(request: Request) {

@@ -6,6 +6,9 @@ export type QueueItemLifecycle =
   | 'PLAYING'
   | 'SPOKEN'
   | 'FAILED'
+  | 'CANCELLED'
+  | 'TEXT_ONLY'
+  | 'BLOCKED_AUTOPLAY'
   | 'SUPPRESSED'
   | 'EXPIRED';
 
@@ -18,7 +21,7 @@ export interface QueuedAudioItem {
 }
 
 export interface AudioQueuePlaybackHandlers {
-  play: (cue: OrchestratedCue) => Promise<{ ok: boolean; reason?: string }>;
+  play: (cue: OrchestratedCue) => Promise<{ ok: boolean; reason?: string; outcome?: QueueItemLifecycle }>;
   onLifecycle?: (item: QueuedAudioItem) => void | Promise<void>;
 }
 
@@ -142,7 +145,7 @@ export class VoiceAudioQueue {
 
         try {
           const outcome = await handlers.play(next.cue);
-          next.lifecycle = outcome.ok ? 'SPOKEN' : 'FAILED';
+          next.lifecycle = outcome.outcome ?? (outcome.ok ? 'SPOKEN' : 'FAILED');
           next.reason = outcome.reason;
         } catch (err) {
           next.lifecycle = 'FAILED';

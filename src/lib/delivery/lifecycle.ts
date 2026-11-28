@@ -212,6 +212,7 @@ export async function listDeliveriesAndSessions(client: PoolClient, partnerId?: 
     lng: number | null;
     lat: number | null;
     route_progress_m: number;
+    context_epoch: string;
   }>(
     `SELECT
        dp.id AS partner_id,
@@ -222,7 +223,8 @@ export async function listDeliveriesAndSessions(client: PoolClient, partnerId?: 
        COALESCE(ps.speed_kmh, 0) AS speed_kmh,
        ST_X(ps.current_geog::geometry) AS lng,
        ST_Y(ps.current_geog::geometry) AS lat,
-       COALESCE(ps.route_progress_m, 0) AS route_progress_m
+       COALESCE(ps.route_progress_m, 0) AS route_progress_m,
+       COALESCE(ps.context_epoch, 1)::text AS context_epoch
      FROM delivery_partners dp
      LEFT JOIN partner_sessions ps ON ps.partner_id = dp.id
      WHERE ($1::text IS NULL OR dp.id = $1)
@@ -232,7 +234,10 @@ export async function listDeliveriesAndSessions(client: PoolClient, partnerId?: 
 
   return {
     orders: ordersRes.rows.map(mapOrderRow),
-    sessions: sessionsRes.rows,
+    sessions: sessionsRes.rows.map((r) => ({
+      ...r,
+      context_epoch: Number(r.context_epoch),
+    })),
   };
 }
 
@@ -247,6 +252,7 @@ export async function updatePartnerSessionState(
     bearingDeg?: number;
     segmentId?: string | null;
     routeProgressM?: number;
+    preferredLanguage?: 'en' | 'ta' | 'hi' | 'tanglish' | 'hinglish';
   }
 ) {
   if (input.safetyState === 'SAFELY_PARKED' && input.speedKmh > 2) {
@@ -256,7 +262,21 @@ export async function updatePartnerSessionState(
     );
   }
 
-  const res = await client.query(
+  if (input.preferredLanguage) {
+    await client.query(
+      `UPDATE delivery_partners SET preferred_language = $2 WHERE id = $1`,
+      [input.partnerId, input.preferredLanguage]
+    );
+  }
+
+  const res = await client.query<{
+    partner_id: string;
+    active_order_id: string | null;
+    safety_state: string;
+    speed_kmh: number;
+    route_progress_m: number;
+    context_epoch: string;
+  }>(
     `INSERT INTO partner_sessions (
        partner_id, safety_state, speed_kmh, current_geog, current_bearing_deg,
        current_segment_id, route_progress_m,
@@ -282,7 +302,7 @@ export async function updatePartnerSessionState(
          ELSE NULL
        END,
        updated_at = now()
-     RETURNING partner_id, active_order_id, safety_state, speed_kmh, route_progress_m`,
+     RETURNING partner_id, active_order_id, safety_state, speed_kmh, route_progress_m, context_epoch::text`,
     [
       input.partnerId,
       input.safetyState,
@@ -303,7 +323,10 @@ export async function updatePartnerSessionState(
     );
   }
 
-  return res.rows[0];
+  return {
+    ...res.rows[0],
+    context_epoch: Number(res.rows[0]?.context_epoch ?? 1),
+  };
 }
 
 export async function assignExternalOrder(
@@ -603,13 +626,14 @@ export async function applyLifecycleEvent(
     );
     await client.query(
       `INSERT INTO partner_sessions (
-         partner_id, active_order_id, current_geog, route_progress_m, updated_at
+         partner_id, active_order_id, current_geog, route_progress_m, context_epoch, updated_at
        )
-       VALUES ($1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography, 0, now())
+       VALUES ($1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography, 0, (FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000))::bigint, now())
        ON CONFLICT (partner_id) DO UPDATE SET
          active_order_id = $2,
          current_geog = COALESCE(partner_sessions.current_geog, EXCLUDED.current_geog),
          route_progress_m = 0,
+         context_epoch = partner_sessions.context_epoch + 1,
          updated_at = now()`,
       [order.partner_id, order.id, order.pickup_lng, order.pickup_lat]
     );
@@ -617,7 +641,9 @@ export async function applyLifecycleEvent(
   } else if (['DELIVERY_COMPLETED', 'DELIVERY_FAILED', 'ORDER_CANCELLED'].includes(nextStatus)) {
     await client.query(
       `UPDATE partner_sessions
-       SET active_order_id = NULL, updated_at = now()
+       SET active_order_id = NULL,
+           context_epoch = partner_sessions.context_epoch + 1,
+           updated_at = now()
        WHERE partner_id = $1 AND active_order_id = $2`,
       [order.partner_id, order.id]
     );

@@ -1,5 +1,8 @@
 import type { PoolClient } from 'pg';
-import { updatePartnerSessionState } from '@/lib/delivery/lifecycle';
+import {
+  LifecycleTransitionError,
+  updatePartnerSessionState,
+} from '@/lib/delivery/lifecycle';
 import { retrieveContextMemories } from '@/lib/geo/retrieval/context-retrieval';
 import {
   projectPointOntoRoute,
@@ -49,6 +52,7 @@ export interface OrchestrationTickResult {
   jitterToleranceM: number;
   activeSegmentId: string | null;
   inFinalApproach: boolean;
+  contextEpoch: number;
   eligibleCues: OrchestratedCue[];
   suppressedStaleCueKeys: string[];
   suppressedConflictCueKeys: string[];
@@ -80,6 +84,7 @@ export async function evaluateNavigationTick(
     accuracyM: number;
     parkedConfirmed: boolean;
     targetLang?: SupportedVoiceLanguage;
+    expectedEpoch?: number;
   }
 ): Promise<OrchestrationTickResult> {
   const safetyState: 'MOVING' | 'STOPPED_IN_TRAFFIC' | 'SAFELY_PARKED' =
@@ -88,6 +93,31 @@ export async function evaluateNavigationTick(
       : input.parkedConfirmed
         ? 'SAFELY_PARKED'
         : 'STOPPED_IN_TRAFFIC';
+
+  // Authoritative session row lock + stale context epoch protection BEFORE any mutation
+  const sessRes = await client.query<{
+    active_order_id: string | null;
+    context_epoch: string;
+  }>(
+    `SELECT active_order_id, COALESCE(context_epoch, 1)::text AS context_epoch
+     FROM partner_sessions
+     WHERE partner_id = $1
+     FOR UPDATE`,
+    [input.partnerId]
+  );
+  const currentEpoch = Number(sessRes.rows[0]?.context_epoch ?? 1);
+  if (input.expectedEpoch !== undefined && currentEpoch !== input.expectedEpoch) {
+    throw new LifecycleTransitionError(
+      `Stale navigation context epoch (${input.expectedEpoch} != ${currentEpoch}); tick rejected without mutating server state.`,
+      409
+    );
+  }
+  if (sessRes.rows[0]?.active_order_id && sessRes.rows[0].active_order_id !== input.orderId) {
+    throw new LifecycleTransitionError(
+      `Partner active order changed (${sessRes.rows[0].active_order_id} != ${input.orderId}); stale tick rejected.`,
+      409
+    );
+  }
 
   const orderRes = await client.query<{
     id: string;
@@ -105,6 +135,12 @@ export async function evaluateNavigationTick(
   const order = orderRes.rows[0];
   if (order.partner_id !== input.partnerId) {
     throw new Error('Order does not belong to specified partner.');
+  }
+  if (!['STOP_ACTIVATED', 'DESTINATION_ARRIVED'].includes(order.status)) {
+    throw new LifecycleTransitionError(
+      `Order is in status ${order.status}; telemetry tick rejected for non-active stop.`,
+      409
+    );
   }
 
   const partnerRes = await client.query<{ preferred_language: SupportedVoiceLanguage }>(
@@ -185,6 +221,7 @@ export async function evaluateNavigationTick(
       jitterToleranceM,
       activeSegmentId: null,
       inFinalApproach: false,
+      contextEpoch: currentEpoch,
       eligibleCues,
       suppressedStaleCueKeys: [],
       suppressedConflictCueKeys: [],
@@ -516,6 +553,7 @@ export async function evaluateNavigationTick(
     jitterToleranceM,
     activeSegmentId: proj.activeStep?.segmentId ?? null,
     inFinalApproach: liveMemory.inFinalApproach,
+    contextEpoch: currentEpoch,
     eligibleCues,
     suppressedStaleCueKeys,
     suppressedConflictCueKeys,
@@ -527,11 +565,34 @@ export async function acknowledgeCuePlaybackLifecycle(
   input: {
     orderId: string;
     cueKey: string;
-    outcome: 'QUEUED' | 'PLAYING' | 'SPOKEN' | 'FAILED' | 'EXPIRED';
+    outcome:
+      | 'QUEUED'
+      | 'PLAYING'
+      | 'SPOKEN'
+      | 'FAILED'
+      | 'CANCELLED'
+      | 'TEXT_ONLY'
+      | 'BLOCKED_AUTOPLAY'
+      | 'EXPIRED';
     progressM: number;
     failureReason?: string | null;
+    expectedEpoch?: number;
   }
-): Promise<void> {
+): Promise<{ skippedStale: boolean }> {
+  if (input.expectedEpoch !== undefined) {
+    const chk = await client.query<{ context_epoch: string; active_order_id: string | null }>(
+      `SELECT ps.active_order_id, COALESCE(ps.context_epoch, 1)::text AS context_epoch
+       FROM delivery_orders o
+       JOIN partner_sessions ps ON ps.partner_id = o.partner_id
+       WHERE o.id = $1`,
+      [input.orderId]
+    );
+    const row = chk.rows[0];
+    if (!row || Number(row.context_epoch) !== input.expectedEpoch || row.active_order_id !== input.orderId) {
+      return { skippedStale: true };
+    }
+  }
+
   await client.query(
     `INSERT INTO session_announced_cues (order_id, cue_key, outcome, progress_m, failure_reason, updated_at)
      VALUES ($1, $2, $3, $4, $5, now())
@@ -542,4 +603,5 @@ export async function acknowledgeCuePlaybackLifecycle(
                    updated_at = now()`,
     [input.orderId, input.cueKey, input.outcome, input.progressM, input.failureReason ?? null]
   );
+  return { skippedStale: false };
 }

@@ -98,7 +98,8 @@ export async function resetAndReseedDemoDatabase(client: PoolClient): Promise<Re
       [p.id, p.name, p.lang]
     );
     await client.query(
-      `INSERT INTO partner_sessions (partner_id, safety_state, speed_kmh) VALUES ($1, 'MOVING', 0)`,
+      `INSERT INTO partner_sessions (partner_id, safety_state, speed_kmh, context_epoch)
+       VALUES ($1, 'MOVING', 0, (FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000))::bigint)`,
       [p.id]
     );
   }
