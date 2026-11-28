@@ -11,6 +11,9 @@ export interface SystemCapabilities {
   nlu: {
     mode: ProviderMode;
     provider: 'gemini' | 'deterministic';
+    geminiConfigured: boolean;
+    geminiModel: string | null;
+    deterministicKeylessAvailable: true;
     schemaValidation: 'zod';
   };
   phrasing: {
@@ -36,7 +39,9 @@ export interface SystemCapabilities {
   speechOutput: {
     browserTtsClientDetectable: true;
     espeakNgFallbackAvailable: boolean;
-    cloudTtsConfigured: boolean;
+    neuralTtsConfigured: boolean;
+    neuralTtsProvider: 'sarvam-ai' | null;
+    neuralTtsModel: string | null;
   };
   demoSandbox: {
     runtimeEnvEnabled: boolean;
@@ -46,7 +51,9 @@ export interface SystemCapabilities {
 export function getServerCapabilities(espeakNgAvailable = false): SystemCapabilities {
   const { connectionString, isExternalTls } = resolvePostgresConnection();
   const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
-  const hasCloudTts = Boolean(process.env.CLOUD_TTS_API_KEY?.trim());
+  const geminiModel = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
+  const hasSarvam = Boolean(process.env.SARVAM_API_KEY?.trim());
+  const sarvamModel = process.env.SARVAM_TTS_MODEL?.trim() || 'bulbul:v3';
   const hasLocalWhisper = Boolean(process.env.LOCAL_WHISPER_URL?.trim());
   const customMapStyle = process.env.MAPLIBRE_STYLE_URL?.trim();
 
@@ -56,8 +63,8 @@ export function getServerCapabilities(espeakNgAvailable = false): SystemCapabili
       ? 'external-tls'
       : 'local-docker-postgres';
 
-  const anyEnhanced = hasGemini || hasCloudTts || hasLocalWhisper || dbMode !== 'local-docker-postgres';
-  const allCoreEnhanced = hasGemini && (dbMode === 'neon-tls' || dbMode === 'external-tls');
+  const anyEnhanced = hasGemini || hasSarvam || hasLocalWhisper || dbMode !== 'local-docker-postgres';
+  const allCoreEnhanced = hasGemini && hasSarvam;
 
   const operationalModeLabel = allCoreEnhanced
     ? 'Full Experience Mode'
@@ -74,6 +81,9 @@ export function getServerCapabilities(espeakNgAvailable = false): SystemCapabili
     nlu: {
       mode: hasGemini ? 'enhanced' : 'keyless',
       provider: hasGemini ? 'gemini' : 'deterministic',
+      geminiConfigured: hasGemini,
+      geminiModel: hasGemini ? geminiModel : null,
+      deterministicKeylessAvailable: true,
       schemaValidation: 'zod',
     },
     phrasing: {
@@ -102,7 +112,9 @@ export function getServerCapabilities(espeakNgAvailable = false): SystemCapabili
     speechOutput: {
       browserTtsClientDetectable: true,
       espeakNgFallbackAvailable: espeakNgAvailable,
-      cloudTtsConfigured: hasCloudTts,
+      neuralTtsConfigured: hasSarvam,
+      neuralTtsProvider: hasSarvam ? 'sarvam-ai' : null,
+      neuralTtsModel: hasSarvam ? sarvamModel : null,
     },
     demoSandbox: {
       runtimeEnvEnabled:

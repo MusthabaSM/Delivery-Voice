@@ -13,6 +13,7 @@ import {
   DemoRoadNetworkRoutingProvider,
   type ComputedRoute,
 } from '@/lib/geo/routing/provider';
+import { invalidateOpenCaptureSessions } from '@/lib/voice/capture-session';
 
 export type DeliveryLifecycleEventType =
   | 'ORDER_ASSIGNED'
@@ -293,6 +294,15 @@ export async function updatePartnerSessionState(
       input.routeProgressM ?? null,
     ]
   );
+
+  if (input.safetyState !== 'SAFELY_PARKED') {
+    await invalidateOpenCaptureSessions(
+      client,
+      input.partnerId,
+      `Partner left SAFELY_PARKED (${input.safetyState})`
+    );
+  }
+
   return res.rows[0];
 }
 
@@ -592,7 +602,9 @@ export async function applyLifecycleEvent(
       [order.id, JSON.stringify(preloadedMemory)]
     );
     await client.query(
-      `INSERT INTO partner_sessions (partner_id, active_order_id, current_geog, route_progress_m, updated_at)
+      `INSERT INTO partner_sessions (
+         partner_id, active_order_id, current_geog, route_progress_m, updated_at
+       )
        VALUES ($1, $2, ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography, 0, now())
        ON CONFLICT (partner_id) DO UPDATE SET
          active_order_id = $2,
@@ -601,6 +613,7 @@ export async function applyLifecycleEvent(
          updated_at = now()`,
       [order.partner_id, order.id, order.pickup_lng, order.pickup_lat]
     );
+    await invalidateOpenCaptureSessions(client, order.partner_id, 'New stop activated');
   } else if (['DELIVERY_COMPLETED', 'DELIVERY_FAILED', 'ORDER_CANCELLED'].includes(nextStatus)) {
     await client.query(
       `UPDATE partner_sessions
@@ -608,6 +621,7 @@ export async function applyLifecycleEvent(
        WHERE partner_id = $1 AND active_order_id = $2`,
       [order.partner_id, order.id]
     );
+    await invalidateOpenCaptureSessions(client, order.partner_id, `Order transitioned to ${nextStatus}`);
   }
 
   await client.query(

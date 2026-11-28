@@ -5,6 +5,7 @@ import {
   signedTurnAngleDeg,
   type TraversalDirection,
 } from '@/lib/geo/routing/provider';
+import { computeAllowedStationaryDriftM } from '@/lib/voice/capture-session';
 
 export class ContributionRejectedError extends Error {
   readonly statusCode: number;
@@ -76,6 +77,7 @@ interface SessionRow {
   partner_id: string;
   active_order_id: string | null;
   safety_state: 'MOVING' | 'STOPPED_IN_TRAFFIC' | 'SAFELY_PARKED';
+  current_accuracy_m: number;
   lng: number | null;
   lat: number | null;
 }
@@ -107,7 +109,6 @@ interface SegmentCheckRow {
 
 const MAX_CAPTURE_AGE_SECONDS = 120;
 const MAX_FUTURE_SKEW_SECONDS = 5;
-const MAX_SESSION_DRIFT_M = 150;
 const MAX_JUNCTION_RADIUS_M = 35;
 const MAX_CAPTURE_TO_SEGMENT_M = 120;
 
@@ -158,6 +159,7 @@ export async function contributeSharedMemory(
        partner_id,
        active_order_id,
        safety_state,
+       current_accuracy_m,
        ST_X(current_geog::geometry) AS lng,
        ST_Y(current_geog::geometry) AS lat
      FROM partner_sessions
@@ -230,9 +232,13 @@ export async function contributeSharedMemory(
       { lat: session.lat, lng: session.lng },
       { lat: input.captureSnapshot.lat, lng: input.captureSnapshot.lng }
     );
-    if (driftM > MAX_SESSION_DRIFT_M) {
+    const allowedDriftM = computeAllowedStationaryDriftM(
+      input.captureSnapshot.accuracyM,
+      session.current_accuracy_m ?? input.captureSnapshot.accuracyM
+    );
+    if (driftM > allowedDriftM) {
       throw new ContributionRejectedError(
-        `Capture coordinates drift ${driftM.toFixed(1)}m from server-tracked partner position.`,
+        `Capture coordinates drift ${driftM.toFixed(1)}m from server-tracked partner position (accuracy-bounded limit ${allowedDriftM}m).`,
         409
       );
     }

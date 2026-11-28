@@ -5,6 +5,7 @@ import { Database, RefreshCw, ShieldCheck, Globe } from 'lucide-react';
 import type { SystemCapabilities } from '@/lib/config/capabilities';
 import { VoiceFeasibilityPanel } from '@/components/VoiceFeasibilityPanel';
 import { Phase2DiagnosticPanel } from '@/components/Phase2DiagnosticPanel';
+import { Phase3VoicePipelinePanel } from '@/components/Phase3VoicePipelinePanel';
 
 export interface HealthData {
   status: string;
@@ -200,6 +201,12 @@ export function Phase1DashboardClient({ initialHealth }: { initialHealth: Health
           </div>
         )}
       </section>
+
+      {/* Phase 3 Multilingual Voice Pipeline & Contextual Navigation Diagnostic */}
+      <Phase3VoicePipelinePanel
+        capabilities={health.capabilities}
+        onDataMutated={() => void refreshHealth()}
+      />
 
       {/* Phase 2 Geographical Intelligence & Delivery Backend Diagnostic */}
       <Phase2DiagnosticPanel onDataMutated={() => void refreshHealth()} />

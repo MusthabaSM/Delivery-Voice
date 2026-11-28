@@ -7,7 +7,7 @@ function run(cmd) {
 function main() {
   // If TEST_DATABASE_URL is already set (e.g. inside CI or container), run vitest directly
   if (process.env.TEST_DATABASE_URL) {
-    execFileSync('npx', ['vitest', 'run', 'tests/integration'], { stdio: 'inherit' });
+    execFileSync('npx', ['vitest', 'run', '--no-file-parallelism', 'tests/integration'], { stdio: 'inherit' });
     return;
   }
 
@@ -65,6 +65,7 @@ function main() {
       'npx',
       'vitest',
       'run',
+      '--no-file-parallelism',
       'tests/integration',
     ],
     { stdio: 'inherit' }

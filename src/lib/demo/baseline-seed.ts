@@ -45,6 +45,7 @@ export async function resetAndReseedDemoDatabase(client: PoolClient): Promise<Re
 
   await client.query(`
     TRUNCATE TABLE
+      voice_capture_sessions,
       session_announced_cues,
       memory_validations,
       destination_observations,
