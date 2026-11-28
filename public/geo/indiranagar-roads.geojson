@@ -1,0 +1,57 @@
+{
+  "type": "FeatureCollection",
+  "name": "indiranagar-demo-roads",
+  "attribution": "© OpenStreetMap contributors (ODbL) — Fictional demo addresses & landmarks layered on real Indiranagar road geometry",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": { "segmentId": "SEG_9TH_MAIN_W", "roadName": "9th Main Road", "highwayType": "residential", "osmWayId": 38109036 },
+      "geometry": { "type": "LineString", "coordinates": [[77.641239, 12.972019], [77.641835, 12.972034], [77.642349, 12.972047]] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "segmentId": "SEG_9TH_MAIN_E", "roadName": "9th Main Road", "highwayType": "residential", "osmWayId": 38109036 },
+      "geometry": { "type": "LineString", "coordinates": [[77.642349, 12.972047], [77.642774, 12.972058], [77.643222, 12.972070]] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "segmentId": "SEG_4TH_CROSS_S", "roadName": "4th Cross Road", "highwayType": "residential", "osmWayId": 36327857 },
+      "geometry": { "type": "LineString", "coordinates": [[77.643222, 12.972070], [77.643236, 12.971646]] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "segmentId": "SEG_10TH_MAIN", "roadName": "10th Main Road", "highwayType": "residential", "osmWayId": 38109113 },
+      "geometry": { "type": "LineString", "coordinates": [[77.643236, 12.971646], [77.643673, 12.971659], [77.644089, 12.971666], [77.644518, 12.971676]] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "segmentId": "SEG_4TH_CROSS_N", "roadName": "4th Cross Road", "highwayType": "residential", "osmWayId": 36327857 },
+      "geometry": { "type": "LineString", "coordinates": [[77.643222, 12.972070], [77.643204, 12.972590]] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "segmentId": "SEG_8TH_MAIN", "roadName": "8th Main Road", "highwayType": "residential", "osmWayId": 38109115 },
+      "geometry": { "type": "LineString", "coordinates": [[77.643204, 12.972590], [77.643654, 12.972607], [77.644437, 12.972637]] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "segmentId": "SEG_4TH_CROSS_S2", "roadName": "4th Cross Road", "highwayType": "residential", "osmWayId": 36327857 },
+      "geometry": { "type": "LineString", "coordinates": [[77.643236, 12.971646], [77.643271, 12.970861]] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "segmentId": "SEG_11TH_MAIN", "roadName": "11th Main Road", "highwayType": "residential", "osmWayId": 35133687 },
+      "geometry": { "type": "LineString", "coordinates": [[77.643271, 12.970861], [77.644105, 12.970882]] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "segmentId": "SEG_3RD_CROSS", "roadName": "3rd Cross Road", "highwayType": "residential", "osmWayId": 38109072 },
+      "geometry": { "type": "LineString", "coordinates": [[77.642847, 12.970850], [77.642774, 12.972058], [77.642699, 12.973380]] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "segmentId": "SEG_7TH_MAIN", "roadName": "7th Main Road", "highwayType": "residential", "osmWayId": 38108994 },
+      "geometry": { "type": "LineString", "coordinates": [[77.642699, 12.973380], [77.643155, 12.973395]] }
+    }
+  ]
+}

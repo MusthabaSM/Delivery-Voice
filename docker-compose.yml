@@ -1,0 +1,42 @@
+services:
+  db:
+    image: postgis/postgis:16-3.5-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-deliveryvoice}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-deliveryvoice}
+      POSTGRES_DB: ${POSTGRES_DB:-deliveryvoice}
+    volumes:
+      - deliveryvoice_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-deliveryvoice} -d ${POSTGRES_DB:-deliveryvoice}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    # Deliberately NO public host port mapping for 5432 (internal network only)
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://deliveryvoice:deliveryvoice@db:5432/deliveryvoice}
+      PGSSLMODE: ${PGSSLMODE:-disable}
+      APP_ENV: ${APP_ENV:-demo}
+      ALLOW_DEMO_RESET: ${ALLOW_DEMO_RESET:-true}
+      DEMO_SANDBOX_PROVISION: ${DEMO_SANDBOX_PROVISION:-true}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      MAPLIBRE_STYLE_URL: ${MAPLIBRE_STYLE_URL:-https://tiles.openfreemap.org/styles/liberty}
+      LOCAL_WHISPER_URL: ${LOCAL_WHISPER_URL:-}
+      CLOUD_TTS_API_KEY: ${CLOUD_TTS_API_KEY:-}
+
+volumes:
+  deliveryvoice_pgdata:

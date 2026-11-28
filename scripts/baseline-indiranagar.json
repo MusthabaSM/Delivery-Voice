@@ -1,0 +1,193 @@
+{
+  "attribution": "© OpenStreetMap contributors (ODbL) — Fictional demo addresses and landmarks on Indiranagar, Bengaluru road topology",
+  "nodes": [
+    { "id": "NODE_100FT_9TH", "osmId": 448306395, "label": "100 Feet Rd x 9th Main Rd (Pickup Hub)", "lat": 12.972019, "lng": 77.641239 },
+    { "id": "NODE_1ST_9TH", "osmId": 448306390, "label": "1st Cross x 9th Main Rd", "lat": 12.972034, "lng": 77.641835 },
+    { "id": "NODE_2ND_9TH", "osmId": 448306750, "label": "2nd Cross x 9th Main Rd", "lat": 12.972047, "lng": 77.642349 },
+    { "id": "NODE_3RD_9TH", "osmId": 448306751, "label": "3rd Cross x 9th Main Rd", "lat": 12.972058, "lng": 77.642774 },
+    { "id": "NODE_4TH_9TH", "osmId": 448306386, "label": "4th Cross x 9th Main Rd", "lat": 12.972070, "lng": 77.643222 },
+    { "id": "NODE_4TH_10TH", "osmId": 478415543, "label": "4th Cross x 10th Main Rd", "lat": 12.971646, "lng": 77.643236 },
+    { "id": "NODE_10TH_MID", "osmId": 4202336815, "label": "10th Main Rd Mid", "lat": 12.971659, "lng": 77.643673 },
+    { "id": "NODE_10TH_EAST", "osmId": 3887138935, "label": "10th Main Rd (Near House A)", "lat": 12.971666, "lng": 77.644089 },
+    { "id": "NODE_10TH_FAR", "osmId": 4202336816, "label": "10th Main Rd East", "lat": 12.971676, "lng": 77.644518 },
+    { "id": "NODE_4TH_8TH", "osmId": 448307449, "label": "4th Cross x 8th Main Rd", "lat": 12.972590, "lng": 77.643204 },
+    { "id": "NODE_8TH_MID", "osmId": 4202330449, "label": "8th Main Rd Mid", "lat": 12.972607, "lng": 77.643654 },
+    { "id": "NODE_8TH_EAST", "osmId": 4202330450, "label": "8th Main Rd (Near House B)", "lat": 12.972637, "lng": 77.644437 },
+    { "id": "NODE_4TH_11TH", "osmId": 423744839, "label": "4th Cross x 11th Main Rd", "lat": 12.970861, "lng": 77.643271 },
+    { "id": "NODE_11TH_EAST", "osmId": 3887138915, "label": "11th Main Rd (Parallel Unconnected South)", "lat": 12.970882, "lng": 77.644105 },
+    { "id": "NODE_3RD_11TH", "osmId": 448306747, "label": "3rd Cross x 11th Main Rd", "lat": 12.970850, "lng": 77.642847 },
+    { "id": "NODE_3RD_7TH", "osmId": 448306748, "label": "3rd Cross x 7th Main Rd", "lat": 12.973380, "lng": 77.642699 },
+    { "id": "NODE_4TH_7TH", "osmId": 423744834, "label": "4th Cross x 7th Main Rd", "lat": 12.973395, "lng": 77.643155 }
+  ],
+  "segments": [
+    {
+      "id": "SEG_9TH_MAIN_W",
+      "osmWayId": 38109036,
+      "roadName": "9th Main Road",
+      "highwayType": "residential",
+      "fromNodeId": "NODE_100FT_9TH",
+      "toNodeId": "NODE_2ND_9TH",
+      "points": [[77.641239, 12.972019], [77.641835, 12.972034], [77.642349, 12.972047]]
+    },
+    {
+      "id": "SEG_9TH_MAIN_E",
+      "osmWayId": 38109036,
+      "roadName": "9th Main Road",
+      "highwayType": "residential",
+      "fromNodeId": "NODE_2ND_9TH",
+      "toNodeId": "NODE_4TH_9TH",
+      "points": [[77.642349, 12.972047], [77.642774, 12.972058], [77.643222, 12.972070]]
+    },
+    {
+      "id": "SEG_4TH_CROSS_S",
+      "osmWayId": 36327857,
+      "roadName": "4th Cross Road",
+      "highwayType": "residential",
+      "fromNodeId": "NODE_4TH_9TH",
+      "toNodeId": "NODE_4TH_10TH",
+      "points": [[77.643222, 12.972070], [77.643236, 12.971646]]
+    },
+    {
+      "id": "SEG_10TH_MAIN",
+      "osmWayId": 38109113,
+      "roadName": "10th Main Road",
+      "highwayType": "residential",
+      "fromNodeId": "NODE_4TH_10TH",
+      "toNodeId": "NODE_10TH_FAR",
+      "points": [[77.643236, 12.971646], [77.643673, 12.971659], [77.644089, 12.971666], [77.644518, 12.971676]]
+    },
+    {
+      "id": "SEG_4TH_CROSS_N",
+      "osmWayId": 36327857,
+      "roadName": "4th Cross Road",
+      "highwayType": "residential",
+      "fromNodeId": "NODE_4TH_9TH",
+      "toNodeId": "NODE_4TH_8TH",
+      "points": [[77.643222, 12.972070], [77.643204, 12.972590]]
+    },
+    {
+      "id": "SEG_8TH_MAIN",
+      "osmWayId": 38109115,
+      "roadName": "8th Main Road",
+      "highwayType": "residential",
+      "fromNodeId": "NODE_4TH_8TH",
+      "toNodeId": "NODE_8TH_EAST",
+      "points": [[77.643204, 12.972590], [77.643654, 12.972607], [77.644437, 12.972637]]
+    },
+    {
+      "id": "SEG_4TH_CROSS_S2",
+      "osmWayId": 36327857,
+      "roadName": "4th Cross Road",
+      "highwayType": "residential",
+      "fromNodeId": "NODE_4TH_10TH",
+      "toNodeId": "NODE_4TH_11TH",
+      "points": [[77.643236, 12.971646], [77.643271, 12.970861]]
+    },
+    {
+      "id": "SEG_11TH_MAIN",
+      "osmWayId": 35133687,
+      "roadName": "11th Main Road",
+      "highwayType": "residential",
+      "fromNodeId": "NODE_4TH_11TH",
+      "toNodeId": "NODE_11TH_EAST",
+      "points": [[77.643271, 12.970861], [77.644105, 12.970882]]
+    },
+    {
+      "id": "SEG_3RD_CROSS",
+      "osmWayId": 38109072,
+      "roadName": "3rd Cross Road",
+      "highwayType": "residential",
+      "fromNodeId": "NODE_3RD_11TH",
+      "toNodeId": "NODE_3RD_7TH",
+      "points": [[77.642847, 12.970850], [77.642774, 12.972058], [77.642699, 12.973380]]
+    },
+    {
+      "id": "SEG_7TH_MAIN",
+      "osmWayId": 38108994,
+      "roadName": "7th Main Road",
+      "highwayType": "residential",
+      "fromNodeId": "NODE_3RD_7TH",
+      "toNodeId": "NODE_4TH_7TH",
+      "points": [[77.642699, 12.973380], [77.643155, 12.973395]]
+    }
+  ],
+  "partners": [
+    { "id": "partner-a", "name": "Arjun (Partner A)", "lang": "en" },
+    { "id": "partner-b", "name": "Rohan (Partner B)", "lang": "hi" },
+    { "id": "partner-c", "name": "Karthik (Partner C)", "lang": "ta" }
+  ],
+  "addresses": [
+    {
+      "id": "11111111-1111-4111-8111-111111111042",
+      "house": "42",
+      "building": "Lotus Residency (Fictional Demo)",
+      "street": "10th Main Road",
+      "locality": "Indiranagar",
+      "pin": "560038",
+      "norm": "42 lotus residency 10th main road indiranagar bengaluru 560038"
+    },
+    {
+      "id": "11111111-1111-4111-8111-111111111044",
+      "house": "44",
+      "building": "Lotus Residency (Fictional Demo)",
+      "street": "10th Main Road",
+      "locality": "Indiranagar",
+      "pin": "560038",
+      "norm": "44 lotus residency 10th main road indiranagar bengaluru 560038"
+    },
+    {
+      "id": "11111111-1111-4111-8111-111111111018",
+      "house": "18",
+      "building": "Banyan Courtyard (Fictional Demo)",
+      "street": "8th Main Road",
+      "locality": "Indiranagar",
+      "pin": "560038",
+      "norm": "18 banyan courtyard 8th main road indiranagar bengaluru 560038"
+    }
+  ],
+  "units": [
+    { "id": "22222222-2222-4222-8222-22222222101a", "addressId": "11111111-1111-4111-8111-111111111042", "unit": "Flat 1A", "norm": "1a" },
+    { "id": "22222222-2222-4222-8222-22222222103b", "addressId": "11111111-1111-4111-8111-111111111042", "unit": "Flat 3B", "norm": "3b" }
+  ],
+  "orders": [
+    {
+      "id": "33333333-3333-4333-8333-333333330001",
+      "platform": "demo-platform-a",
+      "extId": "DEMO-ORD-001",
+      "partnerId": "partner-a",
+      "pickupName": "100 Feet Rd Pickup Hub (Indiranagar Demo)",
+      "pickupLng": 77.641239,
+      "pickupLat": 12.972019,
+      "address": "No. 42, Lotus Residency, 10th Main Road, Indiranagar, Bengaluru 560038",
+      "unit": "Flat 3B",
+      "pinLng": 77.644020,
+      "pinLat": 12.971664
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333330002",
+      "platform": "demo-platform-b",
+      "extId": "DEMO-ORD-002",
+      "partnerId": "partner-b",
+      "pickupName": "100 Feet Rd Pickup Hub (Indiranagar Demo)",
+      "pickupLng": 77.641239,
+      "pickupLat": 12.972019,
+      "address": "42 Lotus Residenzy, 10th Mn Rd, Indiranagar 560038",
+      "unit": "Flat 3B",
+      "pinLng": 77.644150,
+      "pinLat": 12.971410
+    },
+    {
+      "id": "33333333-3333-4333-8333-333333330003",
+      "platform": "demo-platform-c",
+      "extId": "DEMO-ORD-003",
+      "partnerId": "partner-c",
+      "pickupName": "100 Feet Rd Pickup Hub (Indiranagar Demo)",
+      "pickupLng": 77.641239,
+      "pickupLat": 12.972019,
+      "address": "No. 18, Banyan Courtyard, 8th Main Road, Indiranagar 560038",
+      "unit": null,
+      "pinLng": 77.644250,
+      "pinLat": 12.972628
+    }
+  ]
+}
