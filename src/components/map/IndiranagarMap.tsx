@@ -391,8 +391,19 @@ export function IndiranagarMap({
       }
     });
 
+    const resizeObs =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            mapRef.current?.resize();
+          })
+        : null;
+    if (resizeObs && containerRef.current) {
+      resizeObs.observe(containerRef.current);
+    }
+
     return () => {
       cancelled = true;
+      resizeObs?.disconnect();
       if (loadTimeout) clearTimeout(loadTimeout);
       styleReadyRef.current = false;
       markersRef.current.forEach((m) => m.remove());
@@ -570,8 +581,16 @@ export function IndiranagarMap({
   }
 
   return (
-    <div className="relative h-[290px] w-full overflow-hidden rounded-xl border border-slate-300 bg-slate-100 sm:h-[360px]">
+    <div className="relative h-[320px] w-full overflow-hidden rounded-[var(--radius-card)] border border-dv-border bg-slate-100 sm:h-[400px] lg:h-[440px]">
       <div ref={containerRef} className="h-full w-full" />
+
+      {!network && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-100/80 backdrop-blur-[1px]">
+          <div className="rounded-lg border border-dv-border bg-white px-3.5 py-2 text-xs font-medium text-dv-text-secondary shadow-sm">
+            Loading Indiranagar map…
+          </div>
+        </div>
+      )}
 
       {/* Top Left Mode Badge */}
       <div className="pointer-events-none absolute left-2.5 top-2.5 flex flex-wrap items-center gap-1.5">
@@ -583,11 +602,11 @@ export function IndiranagarMap({
           }`}
         >
           {engineMode === 'offline-geojson' ? <WifiOff className="h-3 w-3" /> : <Wifi className="h-3 w-3 text-emerald-600" />}
-          {engineMode === 'offline-geojson' ? 'Local GeoJSON Offline Mode' : 'OpenFreeMap Vector Tiles'}
+          {engineMode === 'offline-geojson' ? 'Offline Map' : 'OpenFreeMap'}
         </span>
         {riderPosition.offRoute && (
           <span className="rounded-full bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white shadow">
-            OFF-ROUTE
+            Off Route
           </span>
         )}
       </div>

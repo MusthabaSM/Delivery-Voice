@@ -1,10 +1,64 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --color-dv-primary: #2563EB;
+  --color-dv-primary-hover: #1d4ed8;
+  --color-dv-bg: #F8FAFC;
+  --color-dv-surface: #FFFFFF;
+  --color-dv-text: #0F172A;
+  --color-dv-text-secondary: #64748B;
+  --color-dv-teal: #0D9488;
+  --color-dv-teal-light: #CCFBF1;
+  --color-dv-border: #E2E8F0;
+  --radius-card: 12px;
+}
+
 :root {
   color-scheme: light;
 }
 
 body {
-  background-color: #f8fafc;
-  color: #0f172a;
+  background-color: var(--color-dv-bg);
+  color: var(--color-dv-text);
+}
+
+/* Smooth-scroll for all, reduced-motion respects system prefs */
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
+
+/* Global focus-visible ring for keyboard accessibility */
+:focus-visible {
+  outline: 2px solid var(--color-dv-primary);
+  outline-offset: 2px;
+}
+
+/* Range slider styling */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 3px;
+  background: #E2E8F0;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color-dv-primary);
+  cursor: pointer;
+  border: 2px solid white;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.15);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color-dv-primary);
+  cursor: pointer;
+  border: 2px solid white;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.15);
 }

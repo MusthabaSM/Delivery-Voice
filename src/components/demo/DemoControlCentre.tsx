@@ -3,6 +3,8 @@
 import { useState } from 'react';
 import {
   Activity,
+  ChevronDown,
+  ChevronUp,
   Database,
   FastForward,
   FileSearch,
@@ -12,7 +14,6 @@ import {
   Pause,
   Play,
   RotateCcw,
-  ShieldAlert,
   StepBack,
   StepForward,
   WifiOff,
@@ -49,28 +50,10 @@ export interface VoiceTraceData {
   clarificationPrompt?: string | null;
 }
 
-const SCENARIO_CARDS = [
-  {
-    key: 'A' as const,
-    title: 'Scenario A — Teach the System',
-    subtitle: 'Partner A · House A (DEMO-ORD-001)',
-    description:
-      'Activate Order 1, play along 9th Main Rd toward Ganesh Medical, pause & mark SAFELY_PARKED, then dictate natural speech via Wispr Flow or Browser Mic to teach landmark, turn & entrance cues.',
-  },
-  {
-    key: 'B' as const,
-    title: 'Scenario B — Cross-Language Reuse',
-    subtitle: 'Partner B · House A Typo (DEMO-ORD-002)',
-    description:
-      'Demonstrates deterministic fuzzy + PostGIS matching on "42 Lotus Residenzy" + displaced pin, retrieving Partner A’s fused turn cue & entrance note in Hindi prior to arrival.',
-  },
-  {
-    key: 'C' as const,
-    title: 'Scenario C — Selective Reuse',
-    subtitle: 'Partner C · House B on 8th Main (DEMO-ORD-003)',
-    description:
-      'Approaches via 9th Main Rd where Partner C receives Ganesh Medical in Tamil while Partner A’s incompatible RIGHT turn and House A’s private entrance remain strictly excluded.',
-  },
+const SCENARIOS = [
+  { key: 'A' as const, label: 'Teach', partner: 'partner-a', desc: 'Partner A teaches landmarks & turns via voice.' },
+  { key: 'B' as const, label: 'Reuse', partner: 'partner-b', desc: 'Partner B receives A\'s knowledge in Hindi.' },
+  { key: 'C' as const, label: 'Selective', partner: 'partner-c', desc: 'Partner C gets shared landmarks, incompatible turns excluded.' },
 ] as const;
 
 export function DemoControlCentre({
@@ -145,268 +128,338 @@ export function DemoControlCentre({
   onDemoReset: () => Promise<void>;
 }) {
   const [activeTab, setActiveTab] = useState<DemoEvidenceTab>('address');
+  const [simOpen, setSimOpen] = useState(true);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      {/* Explicit Demo Sandbox Disclaimer & Reset Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
-        <div>
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-950 border border-amber-300">
-            <ShieldAlert className="h-3 w-3" /> SIMULATED DEMONSTRATION CONTROL CENTRE
-          </span>
-          <p className="mt-1 text-xs text-slate-600">
-            Fictional Indiranagar sandbox &amp; PostgreSQL/PostGIS inspector — never implies live marketplace or live GPS hardware feeds.
-          </p>
+    <div className="flex flex-col gap-4">
+      {/* ═══ Header + Scenario Selector ═══ */}
+      <div className="rounded-[var(--radius-card)] border border-dv-border bg-dv-surface p-4 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-dv-text">Demonstration Control</h2>
+            <p className="text-xs text-dv-text-secondary">Indiranagar sandbox · Simulated GPS</p>
+          </div>
+          <button
+            type="button"
+            disabled={resetLoading}
+            onClick={() => void onDemoReset()}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-60 transition-colors"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            {resetLoading ? 'Resetting…' : 'Reset Demo'}
+          </button>
         </div>
 
+        {resetMessage && (
+          <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-dv-text-secondary border border-dv-border">
+            {resetMessage}
+          </div>
+        )}
+
+        {/* Scenario selector — compact segmented control */}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          {SCENARIOS.map((sc) => {
+            const selected =
+              (sc.key === 'A' && activePartnerId === 'partner-a') ||
+              (sc.key === 'B' && activePartnerId === 'partner-b') ||
+              (sc.key === 'C' && activePartnerId === 'partner-c');
+            return (
+              <button
+                key={sc.key}
+                type="button"
+                onClick={() => void onSelectScenario(sc.key)}
+                className={`rounded-[var(--radius-card)] border p-3 text-left transition-all ${
+                  selected
+                    ? 'border-dv-primary bg-blue-50 ring-1 ring-dv-primary'
+                    : 'border-dv-border bg-slate-50 hover:bg-slate-100'
+                }`}
+              >
+                <div className="text-xs font-bold text-dv-text">
+                  {sc.key} · {sc.label}
+                </div>
+                <p className="mt-0.5 text-[11px] leading-snug text-dv-text-secondary">{sc.desc}</p>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Scenario Activity Step Indicator */}
+        {(() => {
+          const isA = activePartnerId === 'partner-a';
+          const isB = activePartnerId === 'partner-b';
+          const stopActive = activeOrder && ['STOP_ACTIVATED', 'DESTINATION_ARRIVED', 'DELIVERY_COMPLETED'].includes(activeOrder.status);
+          const hasMemory = (inspectData?.voiceContributions?.length ?? 0) > 0;
+          const steps = isA
+            ? [
+                { label: '1. Activate Stop', done: Boolean(stopActive) },
+                { label: '2. Advance Route', done: progressM >= 60 || hasMemory },
+                { label: '3. Park Safely', done: safetyState === 'SAFELY_PARKED' || hasMemory },
+                { label: '4. Contribute Voice', done: hasMemory },
+              ]
+            : isB
+              ? [
+                  { label: '1. Fuzzy Address Match', done: Boolean(addressEvidence) },
+                  { label: '2. Activate Stop', done: Boolean(stopActive) },
+                  { label: '3. Hindi Reuse', done: spokenHistory.some((s) => s.language === 'hi' && s.source !== 'BASELINE_ROUTING') || progressM >= 150 },
+                ]
+              : [
+                  { label: '1. Activate Stop', done: Boolean(stopActive) },
+                  { label: '2. Landmark Shared (TA)', done: spokenHistory.some((s) => s.source !== 'BASELINE_ROUTING') || progressM >= 150 },
+                  { label: '3. Wrong Turn Excluded', done: (inspectData?.retrievalAudit?.routeAudit?.some((r) => r.status === 'EXCLUDED') ?? false) },
+                ];
+          return (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-50 px-3 py-2 border border-dv-border text-[11px]">
+              {steps.map((st, idx) => (
+                <span key={st.label} className="inline-flex items-center gap-1.5">
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-semibold ${
+                      st.done
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-white text-dv-text-secondary border border-dv-border'
+                    }`}
+                  >
+                    {st.done ? '✓ ' : ''}
+                    {st.label}
+                  </span>
+                  {idx < steps.length - 1 && <span className="text-slate-300">→</span>}
+                </span>
+              ))}
+            </div>
+          );
+        })()}
+      </div>
+
+      {/* ═══ GPS Simulator ═══ */}
+      <div className="rounded-[var(--radius-card)] border border-dv-border bg-dv-surface shadow-sm">
         <button
           type="button"
-          disabled={resetLoading}
-          onClick={() => void onDemoReset()}
-          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-900 hover:bg-rose-100 disabled:opacity-60"
+          onClick={() => setSimOpen(!simOpen)}
+          className="flex w-full items-center justify-between p-4 text-left"
         >
-          <RotateCcw className="h-3.5 w-3.5" />
-          {resetLoading ? 'Resetting...' : 'Reset Demo'}
+          <div className="flex items-center gap-2 text-sm font-bold text-dv-text">
+            <Navigation className="h-4 w-4 text-dv-primary" />
+            GPS Simulation
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-mono text-dv-text-secondary">
+              {totalLengthM > 0 ? `${Math.round(progressM)} / ${Math.round(totalLengthM)} m` : 'Awaiting active route'}
+            </span>
+          </div>
+          {simOpen ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
         </button>
-      </div>
 
-      {resetMessage && (
-        <div className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-800">
-          {resetMessage}
-        </div>
-      )}
+        {simOpen && (
+          <div className="border-t border-dv-border p-4 space-y-3">
+            {/* Scrubber */}
+            <input
+              type="range"
+              min={0}
+              max={Math.max(10, Math.round(totalLengthM))}
+              value={Math.round(progressM)}
+              disabled={!activeOrder?.route}
+              onChange={(e) => onScrubProgress(Number(e.target.value))}
+              className="w-full"
+            />
 
-      {/* Judge-Friendly Scenario Switcher (Prepares context ONLY — never fabricates contributions!) */}
-      <div className="grid gap-2 sm:grid-cols-3">
-        {SCENARIO_CARDS.map((sc) => {
-          const selected =
-            (sc.key === 'A' && activePartnerId === 'partner-a') ||
-            (sc.key === 'B' && activePartnerId === 'partner-b') ||
-            (sc.key === 'C' && activePartnerId === 'partner-c');
-          return (
+            {/* Primary transport */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!activeOrder?.route}
+                onClick={onTogglePlayPause}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-dv-primary px-4 py-2 text-sm font-bold text-white hover:bg-dv-primary-hover disabled:opacity-50 transition-colors"
+              >
+                {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                {isPlaying ? 'Pause' : progressM > 0 ? 'Resume' : 'Play'}
+              </button>
+
+              <div className="flex items-center gap-1 rounded-lg border border-dv-border bg-slate-50 p-0.5">
+                <button
+                  type="button"
+                  disabled={!activeOrder?.route}
+                  onClick={() => onStepProgress(-25)}
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-dv-text hover:bg-white disabled:opacity-50 transition-colors"
+                >
+                  <StepBack className="h-3.5 w-3.5" /> −25m
+                </button>
+                <button
+                  type="button"
+                  disabled={!activeOrder?.route}
+                  onClick={() => onStepProgress(25)}
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-dv-text hover:bg-white disabled:opacity-50 transition-colors"
+                >
+                  +25m <StepForward className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {/* Speed selector */}
+              <div className="flex items-center gap-1 rounded-lg border border-dv-border bg-slate-50 p-0.5 text-xs">
+                {([0.5, 1, 2, 4] as SimulatorSpeed[]).map((spd) => (
+                  <button
+                    key={spd}
+                    type="button"
+                    onClick={() => onChangeSpeed(spd)}
+                    className={`min-h-[32px] rounded-md px-2 py-1 font-mono font-semibold transition-colors ${
+                      speed === spd
+                        ? 'bg-dv-primary text-white'
+                        : 'text-dv-text-secondary hover:bg-white'
+                    }`}
+                  >
+                    {spd}×
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Safety state */}
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-semibold text-dv-text-secondary">Safety:</span>
+              {(['MOVING', 'STOPPED_IN_TRAFFIC', 'SAFELY_PARKED'] as const).map((st) => {
+                const labels: Record<string, string> = {
+                  MOVING: 'Moving',
+                  STOPPED_IN_TRAFFIC: 'In Traffic',
+                  SAFELY_PARKED: 'Parked',
+                };
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => void onSetSafetyState(st)}
+                    className={`min-h-[32px] rounded-lg px-3 py-1 font-semibold transition-colors ${
+                      safetyState === st
+                        ? st === 'SAFELY_PARKED'
+                          ? 'bg-emerald-600 text-white'
+                          : st === 'STOPPED_IN_TRAFFIC'
+                            ? 'bg-amber-500 text-white'
+                            : 'bg-rose-500 text-white'
+                        : 'bg-slate-100 text-dv-text-secondary hover:bg-slate-200'
+                    }`}
+                  >
+                    {labels[st]}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Advanced controls (collapsible) */}
             <button
-              key={sc.key}
               type="button"
-              onClick={() => void onSelectScenario(sc.key)}
-              className={`rounded-lg border p-2.5 text-left transition ${
-                selected
-                  ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600'
-                  : 'border-slate-200 bg-slate-50 hover:bg-slate-100'
-              }`}
+              onClick={() => setAdvancedOpen(!advancedOpen)}
+              className="flex items-center gap-1 text-xs font-medium text-dv-text-secondary hover:text-dv-text transition-colors"
             >
-              <div className="text-xs font-bold text-slate-900">{sc.title}</div>
-              <div className="mt-0.5 text-[11px] font-semibold text-blue-800">{sc.subtitle}</div>
-              <p className="mt-1 text-[11px] leading-snug text-slate-600">{sc.description}</p>
+              {advancedOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+              Advanced Simulation
             </button>
-          );
-        })}
-      </div>
 
-      {/* Route-Geometry GPS Playback Simulator */}
-      <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-            <Navigation className="h-4 w-4 text-blue-600" />
-            <span>Simulated Route-Geometry GPS Playback</span>
-            <span className="rounded bg-white px-2 py-0.5 font-mono text-[11px] text-slate-700 border border-slate-200">
-              {Math.round(progressM)} / {Math.round(totalLengthM)} m
-            </span>
-          </div>
+            {advancedOpen && (
+              <div className="space-y-2 rounded-lg bg-slate-50 p-3 border border-dv-border">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-semibold text-dv-text-secondary">GPS Accuracy:</span>
+                  {[
+                    { label: 'Clean (±6m)', acc: 6, jitter: false },
+                    { label: 'Wobble (±14m)', acc: 14, jitter: true },
+                    { label: 'Poor (±42m)', acc: 42, jitter: false },
+                  ].map((mode) => (
+                    <button
+                      key={mode.label}
+                      type="button"
+                      onClick={() => onSetAccuracyMode(mode.acc, mode.jitter)}
+                      className={`rounded-lg px-2.5 py-1 font-medium transition-colors ${
+                        accuracyM === mode.acc && jitterEnabled === mode.jitter
+                          ? 'bg-slate-800 text-white'
+                          : 'bg-white text-dv-text-secondary border border-dv-border hover:bg-slate-100'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
 
-          <div className="flex items-center gap-1 text-[11px]">
-            <span className="font-medium text-slate-600">Speed:</span>
-            {([0.5, 1, 2, 4] as SimulatorSpeed[]).map((spd) => (
-              <button
-                key={spd}
-                type="button"
-                onClick={() => onChangeSpeed(spd)}
-                className={`rounded px-2 py-1 font-mono font-semibold ${
-                  speed === spd
-                    ? 'bg-slate-900 text-white'
-                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                {spd}x
-              </button>
-            ))}
-          </div>
-        </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    disabled={!activeOrder?.route}
+                    onClick={onTriggerLargeJump}
+                    className="inline-flex items-center gap-1 rounded-lg border border-dv-border bg-white px-2.5 py-1.5 font-medium text-dv-text hover:bg-slate-50 disabled:opacity-50 transition-colors"
+                  >
+                    <FastForward className="h-3.5 w-3.5 text-amber-600" /> Jump +110m
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!activeOrder?.route}
+                    onClick={onToggleOffRoute}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-semibold transition-colors ${
+                      offRouteEnabled
+                        ? 'border-rose-500 bg-rose-500 text-white'
+                        : 'border-dv-border bg-white text-dv-text hover:bg-slate-50'
+                    } disabled:opacity-50`}
+                  >
+                    Off-Route (~70m)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onToggleOfflineMap}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-semibold transition-colors ${
+                      forceOfflineGeoJson
+                        ? 'border-amber-500 bg-amber-100 text-amber-900'
+                        : 'border-dv-border bg-white text-dv-text hover:bg-slate-50'
+                    }`}
+                  >
+                    <WifiOff className="h-3.5 w-3.5" /> Offline Map
+                  </button>
+                </div>
 
-        {/* Scrubber Bar */}
-        <input
-          type="range"
-          min={0}
-          max={Math.max(10, Math.round(totalLengthM))}
-          value={Math.round(progressM)}
-          disabled={!activeOrder?.route}
-          onChange={(e) => onScrubProgress(Number(e.target.value))}
-          className="w-full accent-blue-600"
-        />
-
-        {/* Primary Simulation Transport + Edge Condition Triggers */}
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <button
-            type="button"
-            disabled={!activeOrder?.route}
-            onClick={onTogglePlayPause}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 font-bold text-white hover:bg-blue-700 disabled:opacity-50"
-          >
-            {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-            {isPlaying ? 'Pause Playback' : progressM > 0 ? 'Resume' : 'Play Route'}
-          </button>
-
-          <button
-            type="button"
-            disabled={!activeOrder?.route}
-            onClick={() => onStepProgress(-25)}
-            className="inline-flex min-h-[38px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50"
-          >
-            <StepBack className="h-3.5 w-3.5" /> -25m
-          </button>
-          <button
-            type="button"
-            disabled={!activeOrder?.route}
-            onClick={() => onStepProgress(25)}
-            className="inline-flex min-h-[38px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50"
-          >
-            +25m <StepForward className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            disabled={!activeOrder?.route}
-            onClick={onTriggerLargeJump}
-            className="inline-flex min-h-[38px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50"
-          >
-            <FastForward className="h-3.5 w-3.5 text-amber-600" /> Large Jump (+110m)
-          </button>
-
-          <button
-            type="button"
-            disabled={!activeOrder?.route}
-            onClick={onToggleOffRoute}
-            className={`inline-flex min-h-[38px] items-center gap-1 rounded-md border px-2.5 py-1.5 font-semibold ${
-              offRouteEnabled
-                ? 'border-rose-600 bg-rose-600 text-white'
-                : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
-            } disabled:opacity-50`}
-          >
-            Off-Route (~70m)
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleOfflineMap}
-            className={`inline-flex min-h-[38px] items-center gap-1 rounded-md border px-2.5 py-1.5 font-semibold ${
-              forceOfflineGeoJson
-                ? 'border-amber-600 bg-amber-100 text-amber-950'
-                : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
-            }`}
-          >
-            <WifiOff className="h-3.5 w-3.5" /> Offline Map Fallback
-          </button>
-        </div>
-
-        {/* Explicit Safety State & GPS Accuracy Controls (decoupled from Pause!) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="font-semibold text-slate-700 mr-1">Server Safety State:</span>
-            {(['MOVING', 'STOPPED_IN_TRAFFIC', 'SAFELY_PARKED'] as const).map((st) => (
-              <button
-                key={st}
-                type="button"
-                onClick={() => void onSetSafetyState(st)}
-                className={`min-h-[32px] rounded px-2.5 py-1 font-semibold ${
-                  safetyState === st
-                    ? st === 'SAFELY_PARKED'
-                      ? 'bg-emerald-700 text-white'
-                      : st === 'STOPPED_IN_TRAFFIC'
-                        ? 'bg-amber-600 text-white'
-                        : 'bg-rose-600 text-white'
-                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                {st}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="font-semibold text-slate-700 mr-1">Simulated GPS Accuracy:</span>
-            {[
-              { label: 'Clean (±6m)', acc: 6, jitter: false },
-              { label: 'Wobble (±14m)', acc: 14, jitter: true },
-              { label: 'Poor GPS (±42m)', acc: 42, jitter: false },
-            ].map((mode) => (
-              <button
-                key={mode.label}
-                type="button"
-                onClick={() => onSetAccuracyMode(mode.acc, mode.jitter)}
-                className={`rounded px-2 py-1 font-medium ${
-                  accuracyM === mode.acc && jitterEnabled === mode.jitter
-                    ? 'bg-slate-900 text-white'
-                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                {mode.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {lastTick && (
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
-            <span className="font-mono">navState: {lastTick.navState}</span>
-            <span>·</span>
-            <span className="font-mono">
-              distToRoute: {lastTick.distanceToRouteM.toFixed(1)}m / tol {lastTick.jitterToleranceM}m
-            </span>
-            <span>·</span>
-            <span className="font-mono">epoch: {lastTick.contextEpoch}</span>
-            {lastTick.suppressedStaleCueKeys.length > 0 && (
-              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-950">
-                Stale suppressed: {lastTick.suppressedStaleCueKeys.length}
-              </span>
+                {/* Nav tick telemetry */}
+                {lastTick && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-dv-text-secondary font-mono">
+                    <span>nav: {lastTick.navState}</span>
+                    <span>dist: {lastTick.distanceToRouteM.toFixed(1)}m / tol {lastTick.jitterToleranceM}m</span>
+                    <span>epoch: {lastTick.contextEpoch}</span>
+                    {lastTick.suppressedStaleCueKeys.length > 0 && (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-900">
+                        stale: {lastTick.suppressedStaleCueKeys.length}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         )}
       </div>
 
-      {/* Capability Status Badges */}
+      {/* ═══ System Capabilities (compact pills) ═══ */}
       <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-        <span className="rounded bg-slate-100 px-2 py-0.5 font-semibold text-slate-800">
-          Mode: {capabilities.operationalModeLabel}
+        <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-dv-text-secondary">
+          {capabilities.operationalModeLabel}
         </span>
-        <span className="rounded bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-900 border border-emerald-200">
-          NLU: {capabilities.nlu.geminiConfigured ? `Gemini (${capabilities.nlu.geminiModel}) + Fallback` : 'Deterministic Keyless'}
+        <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-800 border border-emerald-200">
+          NLU: {capabilities.nlu.geminiConfigured ? 'Gemini + Fallback' : 'Deterministic'}
         </span>
-        <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700">
-          Neural TTS: {capabilities.speechOutput.neuralTtsConfigured ? capabilities.speechOutput.neuralTtsProvider : 'Unconfigured (Browser TTS + eSpeak NG)'}
+        <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-dv-text-secondary">
+          TTS: {capabilities.speechOutput.neuralTtsConfigured ? capabilities.speechOutput.neuralTtsProvider : 'Browser + eSpeak'}
         </span>
-        <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700">
-          Map Engine: {mapEngineStatus}
+        <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-dv-text-secondary">
+          Map: {mapEngineStatus}
         </span>
       </div>
 
-      {/* 4 Structured Evidence Tabs */}
-      <div className="space-y-3">
-        <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2 text-xs">
-          {(
-            [
-              ['address', 'Address Evidence', FileSearch],
-              ['nlu', 'Voice & NLU Trace', MessageSquare],
-              ['history', `Spoken Log (${spokenHistory.length})`, Activity],
-              ['inspector', 'Shared Memory Inspector', Database],
-            ] as const
-          ).map(([id, label, Icon]) => (
+      {/* ═══ Evidence Inspector Tabs ═══ */}
+      <div className="rounded-[var(--radius-card)] border border-dv-border bg-dv-surface shadow-sm">
+        <div className="flex gap-1 border-b border-dv-border p-2">
+          {([
+            ['address', 'Address Match', FileSearch],
+            ['nlu', 'Voice Activity', MessageSquare],
+            ['history', `Instructions (${spokenHistory.length})`, Activity],
+            ['inspector', 'Shared Memory', Database],
+          ] as const).map(([id, label, Icon]) => (
             <button
               key={id}
               type="button"
               onClick={() => setActiveTab(id)}
-              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
                 activeTab === id
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  ? 'bg-dv-primary text-white'
+                  : 'text-dv-text-secondary hover:bg-slate-100'
               }`}
             >
               <Icon className="h-3.5 w-3.5" />
@@ -415,118 +468,241 @@ export function DemoControlCentre({
           ))}
         </div>
 
-        {/* Tab 1: Address Resolution Evidence */}
-        {activeTab === 'address' && (
-          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 font-bold text-slate-900">
-                <MapPin className="h-3.5 w-3.5 text-blue-600" />
-                Live Address Resolution Evidence ({activeOrder?.externalOrderId ?? 'none'})
-              </span>
-              {addressEvidence && (
-                <span className="rounded bg-blue-100 px-2 py-0.5 font-mono text-[11px] font-bold text-blue-900">
-                  {String(addressEvidence.band ?? '')} · score {Number(addressEvidence.score ?? 0).toFixed(3)}
-                </span>
+        <div className="p-4">
+          {/* Tab 1: Address */}
+          {activeTab === 'address' && (
+            <div className="space-y-3">
+              {addressEvidence ? (() => {
+                const parsed = (addressEvidence.parsed ?? {}) as { rawText?: string; rawUnitText?: string | null };
+                const candidates = (addressEvidence.candidates ?? []) as Array<{
+                  displayText?: string;
+                  minDistM?: number | null;
+                  trgmSim?: number;
+                  houseMatch?: boolean;
+                  totalScore?: number;
+                }>;
+                const topCandidate = candidates[0] ?? null;
+                const factors = (addressEvidence.matchedFactors ?? {}) as {
+                  trgmSim?: number;
+                  minDistM?: number | null;
+                  houseMatch?: boolean;
+                  postalMatch?: boolean;
+                };
+                const band = String(addressEvidence.band ?? 'UNKNOWN');
+                const bandLabel =
+                  band === 'AUTO_MATCH'
+                    ? 'Auto-Matched'
+                    : band === 'NEEDS_CONFIRMATION'
+                      ? 'Needs Confirmation'
+                      : 'New Address';
+                const reasonLabel = (r: string) => {
+                  const map: Record<string, string> = {
+                    EXACT_CANONICAL_UNPINNED_MATCH: 'Exact canonical address match',
+                    SPATIAL_AND_STRUCTURAL_AUTO_MATCH: 'Spatial & structural match verified',
+                    REJECTED_2_STRUCTURAL_CONFLICTS: '2 mismatched house/unit candidates filtered',
+                    REJECTED_1_STRUCTURAL_CONFLICT: '1 mismatched candidate filtered',
+                    BELOW_AUTO_MATCH_CONFIDENCE: 'Below auto-match threshold (requires confirmation)',
+                  };
+                  if (map[r]) return map[r];
+                  return r.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+                };
+                const reasons = (addressEvidence.reasons ?? []) as string[];
+
+                return (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-sm font-semibold text-dv-text">
+                        <MapPin className="h-4 w-4 text-dv-primary" />
+                        Address Match ({activeOrder?.externalOrderId ?? 'Stop'})
+                      </div>
+                      <div className="flex items-center gap-1.5 text-xs">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 font-bold ${
+                            band === 'AUTO_MATCH'
+                              ? 'bg-emerald-50 text-emerald-800'
+                              : band === 'NEEDS_CONFIRMATION'
+                                ? 'bg-amber-50 text-amber-800'
+                                : 'bg-slate-100 text-dv-text-secondary'
+                          }`}
+                        >
+                          {bandLabel}
+                        </span>
+                        <span className="text-dv-text-secondary">
+                          Score {Number(addressEvidence.score ?? 0).toFixed(3)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2 text-xs">
+                      {parsed.rawText && (
+                        <div className="rounded-lg bg-slate-50 p-2.5 border border-dv-border">
+                          <div className="text-[11px] font-semibold text-dv-text-secondary">Original Address</div>
+                          <div className="mt-0.5 text-dv-text font-medium">
+                            {parsed.rawText}
+                            {parsed.rawUnitText ? ` · ${parsed.rawUnitText}` : ''}
+                          </div>
+                        </div>
+                      )}
+                      {topCandidate?.displayText && (
+                        <div className="rounded-lg bg-blue-50/70 p-2.5 border border-blue-100">
+                          <div className="text-[11px] font-semibold text-dv-primary">Matched Physical Building</div>
+                          <div className="mt-0.5 text-dv-text font-medium">{topCandidate.displayText}</div>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <div className="rounded-lg bg-slate-50 p-2 border border-dv-border">
+                          <div className="text-[10px] text-dv-text-secondary">Text Similarity</div>
+                          <div className="font-mono font-semibold text-dv-text">
+                            {((factors.trgmSim ?? topCandidate?.trgmSim ?? 0) * 100).toFixed(0)}%
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 p-2 border border-dv-border">
+                          <div className="text-[10px] text-dv-text-secondary">Pin Distance</div>
+                          <div className="font-mono font-semibold text-dv-text">
+                            {factors.minDistM != null ? `${Number(factors.minDistM).toFixed(1)} m` : '—'}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 p-2 border border-dv-border">
+                          <div className="text-[10px] text-dv-text-secondary">House Match</div>
+                          <div className="font-semibold text-dv-text">
+                            {factors.houseMatch ? 'Yes' : 'No'}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 p-2 border border-dv-border">
+                          <div className="text-[10px] text-dv-text-secondary">Shared Memory</div>
+                          <div className="font-semibold text-dv-text">
+                            {addressEvidence.memoryExposureBlocked ? 'Blocked' : 'Allowed'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {reasons.length > 0 && (
+                        <div className="text-[11px] text-dv-text-secondary">
+                          {reasons.map(reasonLabel).join(' · ')}
+                        </div>
+                      )}
+                    </div>
+
+                    <details className="text-xs">
+                      <summary className="cursor-pointer font-medium text-dv-text-secondary hover:text-dv-text">
+                        Raw JSON response
+                      </summary>
+                      <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-slate-50 p-3 text-[11px] text-dv-text-secondary border border-dv-border">
+                        {JSON.stringify(addressEvidence, null, 2)}
+                      </pre>
+                    </details>
+                  </>
+                );
+              })() : (
+                <div className="text-sm text-dv-text-secondary">
+                  Select an order to inspect address resolution.
+                </div>
               )}
             </div>
-            {addressEvidence ? (
-              <pre className="max-h-64 overflow-auto rounded border border-slate-200 bg-white p-2.5 text-[11px] text-slate-800">
-                {JSON.stringify(addressEvidence, null, 2)}
-              </pre>
-            ) : (
-              <div className="text-slate-600">Select an order to inspect live address resolution.</div>
-            )}
-          </div>
-        )}
+          )}
 
-        {/* Tab 2: Voice & NLU Trace */}
-        {activeTab === 'nlu' && (
-          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
-            {voiceTrace ? (
-              <>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-slate-900">Last Voice Interpretation Trace</span>
-                  <div className="flex flex-wrap gap-1.5 text-[10px]">
-                    <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono">{voiceTrace.sourceType}</span>
-                    {voiceTrace.nluProvider && (
-                      <span className="rounded bg-blue-100 px-1.5 py-0.5 font-mono text-blue-900">
-                        {voiceTrace.nluProvider}
+          {/* Tab 2: Voice & NLU */}
+          {activeTab === 'nlu' && (
+            <div className="space-y-3">
+              {voiceTrace ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-dv-text">Last Voice Interpretation</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-dv-text-secondary">
+                        {voiceTrace.sourceType === 'WISPR_FLOW_DICTATION' ? 'Wispr Flow' : 'Browser Mic'}
                       </span>
-                    )}
-                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-emerald-900">
-                      {voiceTrace.status}
-                    </span>
-                  </div>
-                </div>
-                <div className="rounded border border-slate-200 bg-white p-2 font-medium text-slate-900">
-                  &ldquo;{voiceTrace.rawTranscript}&rdquo;
-                </div>
-                {voiceTrace.driftCheck && (
-                  <div className="font-mono text-[11px] text-slate-700">
-                    Accuracy-bounded stationary drift: {voiceTrace.driftCheck.driftM}m / allowed {voiceTrace.driftCheck.allowedDriftM}m
-                  </div>
-                )}
-                <pre className="max-h-56 overflow-auto rounded border border-slate-200 bg-white p-2 text-[11px] text-slate-800">
-                  {JSON.stringify(
-                    {
-                      observations: voiceTrace.observations,
-                      persistedIds: voiceTrace.persistedIds,
-                      confirmationText: voiceTrace.confirmationText,
-                      clarificationPrompt: voiceTrace.clarificationPrompt,
-                    },
-                    null,
-                    2
-                  )}
-                </pre>
-              </>
-            ) : (
-              <div className="text-slate-600">
-                No live voice submission in this session yet. Park safely in Rider Mode and tap Contribute by Voice.
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Tab 3: Spoken History Log */}
-        {activeTab === 'history' && (
-          <div className="max-h-72 space-y-1.5 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3">
-            {spokenHistory.length === 0 ? (
-              <div className="text-xs text-slate-600">
-                No cues dispatched yet. Activate a delivery stop and run simulation steps.
-              </div>
-            ) : (
-              spokenHistory.map((item) => (
-                <div key={item.id} className="rounded border border-slate-200 bg-white p-2 text-xs space-y-1">
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
-                    <div className="flex flex-wrap items-center gap-1">
-                      <span className="rounded bg-blue-50 px-1.5 py-0.5 font-semibold text-blue-900">
-                        {item.source}
+                      {voiceTrace.nluProvider && (
+                        <span className="rounded-full bg-blue-50 px-2 py-0.5 text-dv-primary">{voiceTrace.nluProvider}</span>
+                      )}
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-semibold ${
+                          voiceTrace.status === 'NEEDS_CLARIFICATION'
+                            ? 'bg-amber-50 text-amber-800'
+                            : 'bg-emerald-50 text-emerald-800'
+                        }`}
+                      >
+                        {voiceTrace.status === 'NEEDS_CLARIFICATION' ? 'Needs Clarification' : 'Saved'}
                       </span>
-                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono">{item.language}</span>
-                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono">{item.ttsProvider}</span>
                     </div>
-                    <span className="font-mono text-slate-500">
-                      @{Math.round(item.progressM)}m · {item.outcome}
-                    </span>
                   </div>
-                  <div className="font-medium text-slate-900">{item.spokenText}</div>
-                  {item.reason && (
-                    <div className="text-[10px] text-slate-500">{item.reason}</div>
+                  <div className="rounded-lg bg-slate-50 p-3 text-sm font-medium text-dv-text border border-dv-border">
+                    &ldquo;{voiceTrace.rawTranscript}&rdquo;
+                  </div>
+                  {voiceTrace.driftCheck && (
+                    <div className="text-xs font-mono text-dv-text-secondary">
+                      Drift: {voiceTrace.driftCheck.driftM}m / allowed {voiceTrace.driftCheck.allowedDriftM}m
+                    </div>
                   )}
+                  <details className="text-xs">
+                    <summary className="cursor-pointer font-medium text-dv-text-secondary hover:text-dv-text">
+                      Interpretation details
+                    </summary>
+                    <pre className="mt-2 max-h-48 overflow-auto rounded-lg bg-slate-50 p-3 text-[11px] text-dv-text-secondary border border-dv-border">
+                      {JSON.stringify(
+                        {
+                          observations: voiceTrace.observations,
+                          persistedIds: voiceTrace.persistedIds,
+                          confirmationText: voiceTrace.confirmationText,
+                          clarificationPrompt: voiceTrace.clarificationPrompt,
+                        },
+                        null,
+                        2
+                      )}
+                    </pre>
+                  </details>
+                </>
+              ) : (
+                <div className="text-sm text-dv-text-secondary">
+                  No voice submission yet. Park safely and tap Contribute in Rider Mode.
                 </div>
-              ))
-            )}
-          </div>
-        )}
+              )}
+            </div>
+          )}
 
-        {/* Tab 4: Shared Memory Inspector */}
-        {activeTab === 'inspector' && (
-          <SharedMemoryInspector
-            data={inspectData}
-            activePartnerId={activePartnerId}
-            onValidateMemory={onValidateMemory}
-          />
-        )}
+          {/* Tab 3: Instruction History */}
+          {activeTab === 'history' && (
+            <div className="max-h-72 space-y-1.5 overflow-auto">
+              {spokenHistory.length === 0 ? (
+                <div className="text-sm text-dv-text-secondary">
+                  No cues dispatched yet. Activate a delivery and play the simulation.
+                </div>
+              ) : (
+                spokenHistory.map((item) => (
+                  <div key={item.id} className="rounded-lg border border-dv-border bg-slate-50 p-2.5 text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          item.source === 'FUSED' ? 'bg-emerald-100 text-emerald-800'
+                            : item.source === 'RIDER_MEMORY' ? 'bg-teal-100 text-teal-800'
+                              : 'bg-blue-100 text-blue-800'
+                        }`}>
+                          {item.source === 'FUSED' ? 'Fused' : item.source === 'RIDER_MEMORY' ? 'Shared' : 'Route'}
+                        </span>
+                        <span className="text-dv-text-secondary">{item.language.toUpperCase()}</span>
+                        <span className="text-dv-text-secondary">{item.ttsProvider}</span>
+                      </div>
+                      <span className="font-mono text-dv-text-secondary">
+                        @{Math.round(item.progressM)}m · {item.outcome === 'SPOKEN' ? '✓' : item.outcome}
+                      </span>
+                    </div>
+                    <p className="font-medium text-dv-text">{item.spokenText}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* Tab 4: Shared Memory */}
+          {activeTab === 'inspector' && (
+            <SharedMemoryInspector
+              data={inspectData}
+              activePartnerId={activePartnerId}
+              onValidateMemory={onValidateMemory}
+            />
+          )}
+        </div>
       </div>
     </div>
   );

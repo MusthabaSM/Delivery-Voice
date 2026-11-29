@@ -4,6 +4,8 @@ import { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   AlertTriangle,
+  ChevronDown,
+  ChevronRight,
   Database,
   Filter,
   GitBranch,
@@ -118,27 +120,28 @@ export interface MemoryInspectData {
   } | null;
 }
 
-type InspectorTab =
-  | 'all'
-  | 'contributions'
-  | 'route'
-  | 'destination'
-  | 'audit';
+type InspectorTab = 'all' | 'contributions' | 'route' | 'destination' | 'audit';
 
 function reliabilityBadge(status: string, verificationCount?: number) {
-  if (status === 'OUTDATED') {
-    return { label: 'Outdated', cls: 'bg-slate-200 text-slate-700' };
-  }
-  if (status === 'CONFLICTING') {
-    return { label: 'Conflicting', cls: 'bg-rose-100 text-rose-900' };
-  }
-  if (status === 'UNRESOLVED_LOCATION' || status === 'REMOTE_UNBOUND') {
-    return { label: 'Unresolved / Remote', cls: 'bg-amber-100 text-amber-900' };
-  }
-  if (status === 'CONFIRMED' || (verificationCount ?? 0) >= 2) {
-    return { label: 'Independently Confirmed', cls: 'bg-emerald-100 text-emerald-900' };
-  }
-  return { label: 'Rider-Observed (Unconfirmed)', cls: 'bg-teal-50 text-teal-900 border border-teal-200' };
+  if (status === 'OUTDATED') return { label: 'Outdated', cls: 'bg-slate-100 text-slate-600' };
+  if (status === 'CONFLICTING') return { label: 'Conflicting', cls: 'bg-rose-50 text-rose-800 border border-rose-200' };
+  if (status === 'UNRESOLVED_LOCATION' || status === 'REMOTE_UNBOUND')
+    return { label: 'Unresolved', cls: 'bg-amber-50 text-amber-800 border border-amber-200' };
+  if (status === 'CONFIRMED' || (verificationCount ?? 0) >= 2)
+    return { label: 'Confirmed', cls: 'bg-emerald-50 text-emerald-800 border border-emerald-200' };
+  return { label: 'Observed', cls: 'bg-teal-50 text-teal-800 border border-teal-200' };
+}
+
+function humanAction(a: string): string {
+  const map: Record<string, string> = {
+    TURN_RIGHT: 'Turn Right',
+    TURN_LEFT: 'Turn Left',
+    GO_STRAIGHT: 'Continue',
+    U_TURN: 'U-Turn',
+    LANDMARK_PASS: 'Landmark',
+    LANDMARK_NOTE: 'Note',
+  };
+  return map[a] ?? a;
 }
 
 export function SharedMemoryInspector({
@@ -156,29 +159,32 @@ export function SharedMemoryInspector({
 }) {
   const [tab, setTab] = useState<InspectorTab>('all');
   const [search, setSearch] = useState('');
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
+
+  const toggleExpand = (id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const normSearch = search.trim().toLowerCase();
 
   const routeAuditMap = useMemo(
-    () =>
-      new Map(
-        (data?.retrievalAudit?.routeAudit ?? []).map((a) => [a.instructionId, a])
-      ),
+    () => new Map((data?.retrievalAudit?.routeAudit ?? []).map((a) => [a.instructionId, a])),
     [data]
   );
-
   const destAuditMap = useMemo(
-    () =>
-      new Map(
-        (data?.retrievalAudit?.destinationAudit ?? []).map((a) => [a.observationId, a])
-      ),
+    () => new Map((data?.retrievalAudit?.destinationAudit ?? []).map((a) => [a.observationId, a])),
     [data]
   );
 
   if (!data) {
     return (
-      <div className="rounded-lg border border-slate-200 bg-white p-4 text-xs text-slate-600">
-        Loading real PostgreSQL shared-memory state...
+      <div className="rounded-lg bg-slate-50 p-6 text-center text-sm text-dv-text-secondary">
+        Loading shared memory state…
       </div>
     );
   }
@@ -211,57 +217,51 @@ export function SharedMemoryInspector({
 
   return (
     <div className="space-y-3">
-      {/* Header Stats & Search */}
+      {/* Header stats + search */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 font-semibold text-slate-800">
-            <Database className="h-3 w-3 text-emerald-700" />
-            Contributions: {data.voiceContributions?.length ?? 0}
+          <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 font-semibold text-dv-text-secondary">
+            <Database className="h-3 w-3 text-dv-teal" />
+            {data.voiceContributions?.length ?? 0} contributions
           </span>
-          <span className="rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
-            Landmarks: {data.landmarks.length}
+          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-dv-text-secondary">
+            {data.landmarks.length} landmarks
           </span>
-          <span className="rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
-            Route Cues: {data.routeInstructions.length}
+          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-dv-text-secondary">
+            {data.routeInstructions.length} cues
           </span>
-          <span className="rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
-            Entrance/Unit: {data.destinationObservations.length}
-          </span>
-          <span className="rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
-            Validations: {data.memoryValidations.length}
+          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-dv-text-secondary">
+            {data.destinationObservations.length} observations
           </span>
         </div>
-
         <div className="flex items-center gap-1.5">
           <Filter className="h-3.5 w-3.5 text-slate-400" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search transcript, landmark, segment..."
-            className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-900"
+            placeholder="Search…"
+            className="rounded-lg border border-dv-border bg-dv-surface px-2.5 py-1.5 text-xs text-dv-text w-40 focus:outline-none focus:border-dv-primary"
           />
         </div>
       </div>
 
-      {/* Category Filter Tabs */}
-      <div className="flex flex-wrap gap-1 border-b border-slate-200 pb-2 text-xs">
-        {(
-          [
-            ['all', 'All Records'],
-            ['audit', `Active Retrieval Audit (${data.retrievalAudit?.externalOrderId ?? 'none'})`],
-            ['contributions', `Voice Transcripts (${contributions.length})`],
-            ['route', `Landmarks & Route (${landmarks.length + instructions.length})`],
-            ['destination', `Destination & Unit (${destObs.length})`],
-          ] as Array<[InspectorTab, string]>
-        ).map(([k, label]) => (
+      {/* Category tabs */}
+      <div className="flex flex-wrap gap-1 border-b border-dv-border pb-2 text-xs">
+        {([
+          ['all', 'All'],
+          ['audit', 'Retrieval Audit'],
+          ['contributions', `Transcripts (${contributions.length})`],
+          ['route', `Landmarks & Routes (${landmarks.length + instructions.length})`],
+          ['destination', `Destination (${destObs.length})`],
+        ] as Array<[InspectorTab, string]>).map(([k, label]) => (
           <button
             key={k}
             type="button"
             onClick={() => setTab(k)}
-            className={`rounded-md px-2.5 py-1 font-medium ${
+            className={`rounded-lg px-2.5 py-1.5 font-medium transition-colors ${
               tab === k
-                ? 'bg-slate-900 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                ? 'bg-dv-primary text-white'
+                : 'text-dv-text-secondary hover:bg-slate-100'
             }`}
           >
             {label}
@@ -269,42 +269,45 @@ export function SharedMemoryInspector({
         ))}
       </div>
 
+      {/* Empty state */}
       {totalDynamicCount === 0 && (
-        <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4 text-center text-xs text-slate-600">
-          Shared memory is currently empty (clean Indiranagar baseline). Activate Order 1 as Partner A and contribute an observation via Voice to populate live records.
+        <div className="rounded-lg border border-dashed border-dv-border bg-slate-50 p-6 text-center text-sm text-dv-text-secondary">
+          Shared memory is empty. Contribute observations via voice to see records here.
         </div>
       )}
 
-      {/* Active Retrieval vs Exclusion Audit */}
+      {/* Retrieval Audit */}
       {(tab === 'audit' || tab === 'all') && data.retrievalAudit && (
-        <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
-          <div className="text-xs font-semibold text-slate-900">
-            Active Retrieval / Exclusion Audit for {data.retrievalAudit.externalOrderId} ({data.retrievalAudit.partnerId})
-          </div>
+        <div className="space-y-2">
+          <h4 className="text-xs font-bold text-dv-text">
+            Retrieval Audit — {data.retrievalAudit.externalOrderId}
+          </h4>
           {data.retrievalAudit.routeAudit.length === 0 &&
           data.retrievalAudit.destinationAudit.length === 0 ? (
-            <div className="text-[11px] text-slate-600">
-              No contributed route or destination records in PostgreSQL yet to audit.
-            </div>
+            <p className="text-xs text-dv-text-secondary">No contributed records to audit yet.</p>
           ) : (
-            <div className="space-y-1.5 text-[11px]">
+            <div className="space-y-1">
               {data.retrievalAudit.routeAudit.map((r) => (
                 <div
                   key={r.instructionId}
-                  className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 ${
+                  className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
                     r.status === 'INCLUDED'
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-                      : 'border-slate-200 bg-white text-slate-700'
+                      ? 'border-emerald-200 bg-emerald-50'
+                      : 'border-dv-border bg-slate-50'
                   }`}
                 >
-                  <div>
-                    <span className="font-semibold">
-                      {r.status === 'INCLUDED' ? 'RETRIEVED' : 'EXCLUDED'} · {r.actionType}
-                      {r.landmarkName ? ` (${r.landmarkName})` : ''}
+                  <div className="flex items-center gap-1.5">
+                    {r.status === 'INCLUDED' ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                    )}
+                    <span className="font-semibold text-dv-text">
+                      {humanAction(r.actionType)}{r.landmarkName ? ` @ ${r.landmarkName}` : ''}
                     </span>
-                    <span className="ml-2 text-slate-600">{r.explanation}</span>
+                    <span className="text-dv-text-secondary">{r.explanation}</span>
                   </div>
-                  <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px]">
+                  <span className="rounded-full bg-white px-1.5 py-0.5 font-mono text-[10px] text-dv-text-secondary">
                     {r.reasonCode}
                   </span>
                 </div>
@@ -312,19 +315,22 @@ export function SharedMemoryInspector({
               {data.retrievalAudit.destinationAudit.map((d) => (
                 <div
                   key={d.observationId}
-                  className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 ${
+                  className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
                     d.status === 'INCLUDED'
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-                      : 'border-slate-200 bg-white text-slate-700'
+                      ? 'border-emerald-200 bg-emerald-50'
+                      : 'border-dv-border bg-slate-50'
                   }`}
                 >
-                  <div>
-                    <span className="font-semibold">
-                      {d.status === 'INCLUDED' ? 'RETRIEVED' : 'EXCLUDED'} · {d.observationScope}
-                    </span>
-                    <span className="ml-2 text-slate-600">{d.explanation}</span>
+                  <div className="flex items-center gap-1.5">
+                    {d.status === 'INCLUDED' ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                    )}
+                    <span className="font-semibold text-dv-text">{d.observationScope}</span>
+                    <span className="text-dv-text-secondary">{d.explanation}</span>
                   </div>
-                  <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px]">
+                  <span className="rounded-full bg-white px-1.5 py-0.5 font-mono text-[10px] text-dv-text-secondary">
                     {d.reasonCode}
                   </span>
                 </div>
@@ -334,53 +340,49 @@ export function SharedMemoryInspector({
         </div>
       )}
 
-      {/* Voice Contributions with LISR Multi-Observation Provenance */}
+      {/* Voice Contributions */}
       {(tab === 'all' || tab === 'contributions') && contributions.length > 0 && (
         <div className="space-y-2">
-          <div className="text-xs font-semibold text-slate-800">Voice Contributions</div>
+          <h4 className="text-xs font-bold text-dv-text">Voice Contributions</h4>
           {contributions.map((vc) => {
+            const expanded = expandedIds.has(vc.id);
             const linkedLm = data.landmarks.filter((l) => l.source_contribution_id === vc.id);
             const linkedInstr = data.routeInstructions.filter((ri) => ri.voice_contribution_id === vc.id);
             const linkedDest = data.destinationObservations.filter((d) => d.voice_contribution_id === vc.id);
             return (
-              <div key={vc.id} className="rounded-lg border border-slate-200 bg-white p-3 text-xs space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
-                    <MessageSquare className="h-3.5 w-3.5 text-emerald-700" />
-                    {vc.contributor_name} ({vc.contributor_language})
-                  </span>
-                  <div className="flex flex-wrap gap-1 text-[10px]">
-                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono">{vc.source_type}</span>
-                    <span className="rounded bg-blue-50 px-1.5 py-0.5 font-mono text-blue-800">
-                      NLU: {vc.nlu_provider}
+              <div key={vc.id} className="rounded-[var(--radius-card)] border border-dv-border bg-dv-surface overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => toggleExpand(vc.id)}
+                  className="flex w-full items-center justify-between p-3 text-left hover:bg-slate-50 transition-colors"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <MessageSquare className="h-3.5 w-3.5 shrink-0 text-dv-teal" />
+                    <span className="text-xs font-semibold text-dv-text truncate">
+                      {vc.contributor_name}
                     </span>
-                    {vc.capture_accuracy_m && (
-                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono">
-                        ±{vc.capture_accuracy_m}m
-                      </span>
-                    )}
+                    <span className="text-[10px] text-dv-text-secondary">{vc.contributor_language.toUpperCase()}</span>
+                    <span className="text-xs text-dv-text truncate">&ldquo;{vc.raw_transcript}&rdquo;</span>
                   </div>
-                </div>
-                <div className="rounded bg-slate-50 px-2.5 py-1.5 font-medium text-slate-900">
-                  &ldquo;{vc.raw_transcript}&rdquo;
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-600">
-                  <span>Multi-observation links:</span>
-                  <span className="rounded bg-teal-50 px-1.5 py-0.5 text-teal-900">
-                    {linkedLm.length} landmark(s)
-                  </span>
-                  <span className="rounded bg-blue-50 px-1.5 py-0.5 text-blue-900">
-                    {linkedInstr.length} route instruction(s)
-                  </span>
-                  <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-900">
-                    {linkedDest.length} entrance/unit obs
-                  </span>
-                  {vc.lat !== null && vc.lng !== null && (
-                    <span className="font-mono">
-                      @ {vc.lat.toFixed(6)}, {vc.lng.toFixed(6)}
-                    </span>
-                  )}
-                </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[10px] text-dv-teal">{linkedLm.length} lm</span>
+                    <span className="rounded-full bg-blue-50 px-1.5 py-0.5 text-[10px] text-dv-primary">{linkedInstr.length} cue</span>
+                    <span className="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] text-emerald-700">{linkedDest.length} obs</span>
+                    {expanded ? <ChevronDown className="h-3 w-3 text-slate-400" /> : <ChevronRight className="h-3 w-3 text-slate-400" />}
+                  </div>
+                </button>
+                {expanded && (
+                  <div className="border-t border-dv-border bg-slate-50 p-3 text-xs space-y-1 text-dv-text-secondary">
+                    <div className="flex flex-wrap gap-2 font-mono text-[10px]">
+                      <span>NLU: {vc.nlu_provider}</span>
+                      <span>Source: {vc.source_type}</span>
+                      {vc.capture_accuracy_m && <span>Accuracy: ±{vc.capture_accuracy_m}m</span>}
+                      {vc.lat !== null && vc.lng !== null && (
+                        <span>@ {vc.lat.toFixed(6)}, {vc.lng.toFixed(6)}</span>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -390,23 +392,19 @@ export function SharedMemoryInspector({
       {/* Landmarks & Route Instructions */}
       {(tab === 'all' || tab === 'route') && (landmarks.length > 0 || instructions.length > 0) && (
         <div className="space-y-2">
-          <div className="text-xs font-semibold text-slate-800">
-            Landmarks &amp; Route-Specific Instructions
-          </div>
+          <h4 className="text-xs font-bold text-dv-text">Landmarks & Route Instructions</h4>
           {landmarks.map((l) => {
             const badge = reliabilityBadge(l.status, l.verification_count);
             return (
-              <div key={l.id} className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs space-y-1">
+              <div key={l.id} className="rounded-[var(--radius-card)] border border-dv-border bg-dv-surface p-3 text-xs space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
-                    <MapPin className="h-3.5 w-3.5 text-teal-700" />
-                    {l.canonical_name} ({l.landmark_category})
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold text-teal-900">
-                      Rider Contributed
-                    </span>
-                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+                  <div className="flex items-center gap-1.5">
+                    <MapPin className="h-3.5 w-3.5 text-dv-teal" />
+                    <span className="font-bold text-dv-text">{l.canonical_name}</span>
+                    <span className="text-dv-text-secondary">{l.landmark_category}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
                       {badge.label} (v={l.verification_count})
                     </span>
                     {onValidateMemory && (
@@ -414,25 +412,25 @@ export function SharedMemoryInspector({
                         <button
                           type="button"
                           onClick={() => void onValidateMemory('LANDMARK', l.id, 'CONFIRM')}
-                          className="rounded border border-emerald-300 bg-white px-1.5 py-0.5 text-[10px] font-medium text-emerald-800 hover:bg-emerald-50"
+                          className="rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] font-medium text-emerald-800 hover:bg-emerald-50 transition-colors"
                         >
-                          Confirm ({activePartnerId})
+                          ✓ Confirm
                         </button>
                         <button
                           type="button"
                           onClick={() => void onValidateMemory('LANDMARK', l.id, 'CONFLICT')}
-                          className="rounded border border-rose-300 bg-white px-1.5 py-0.5 text-[10px] font-medium text-rose-800 hover:bg-rose-50"
+                          className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-[10px] font-medium text-rose-800 hover:bg-rose-50 transition-colors"
                         >
-                          Flag Conflict
+                          ✗ Conflict
                         </button>
                       </>
                     )}
                   </div>
                 </div>
-                <div className="font-mono text-[11px] text-slate-600">
+                <div className="text-[11px] text-dv-text-secondary font-mono">
                   {l.anchor_lat !== null && l.anchor_lng !== null
                     ? `Anchor: ${l.anchor_lat.toFixed(6)}, ${l.anchor_lng.toFixed(6)}`
-                    : `Unresolved / Remote: ${l.unresolved_reason ?? 'No GPS anchor bound'}`}
+                    : `Unresolved: ${l.unresolved_reason ?? 'No GPS anchor'}`}
                 </div>
               </div>
             );
@@ -444,113 +442,83 @@ export function SharedMemoryInspector({
               ri.proximal_binding === 'REMOTE_UNBOUND' ? 'REMOTE_UNBOUND' : ri.reliability_state
             );
             return (
-              <div key={ri.id} className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs space-y-1">
+              <div key={ri.id} className="rounded-[var(--radius-card)] border border-dv-border bg-dv-surface p-3 text-xs space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
-                    <GitBranch className="h-3.5 w-3.5 text-blue-600" />
-                    {ri.action_type}
-                    {ri.landmark_name ? ` @ ${ri.landmark_name}` : ''}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1">
-                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+                  <div className="flex items-center gap-1.5">
+                    <GitBranch className="h-3.5 w-3.5 text-dv-primary" />
+                    <span className="font-bold text-dv-text">{humanAction(ri.action_type)}</span>
+                    {ri.landmark_name && <span className="text-dv-teal">@ {ri.landmark_name}</span>}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
                       {badge.label}
                     </span>
                     {audit && (
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                          audit.status === 'INCLUDED'
-                            ? 'bg-emerald-100 text-emerald-900'
-                            : 'bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        {audit.status}
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        audit.status === 'INCLUDED'
+                          ? 'bg-emerald-50 text-emerald-800'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}>
+                        {audit.status === 'INCLUDED' ? 'Retrieved' : 'Excluded'}
                       </span>
                     )}
                   </div>
                 </div>
-                <div className="font-mono text-[11px] text-slate-600">
-                  {ri.incoming_segment_id} → {ri.outgoing_segment_id ?? 'pass-through'} ({ri.traversal_direction},{' '}
-                  {Math.round(ri.travel_bearing_deg)}°)
+                <div className="text-[11px] text-dv-text-secondary font-mono">
+                  {ri.incoming_segment_id} → {ri.outgoing_segment_id ?? 'pass-through'} ({ri.traversal_direction}, {Math.round(ri.travel_bearing_deg)}°)
                 </div>
-                <div className="flex flex-wrap gap-3 font-mono text-[10px] text-slate-500">
-                  {ri.maneuver_lat !== null && ri.maneuver_lng !== null && (
-                    <span>
-                      Maneuver: {ri.maneuver_lat.toFixed(5)}, {ri.maneuver_lng.toFixed(5)}
-                    </span>
-                  )}
-                  {ri.announce_lat !== null && ri.announce_lng !== null && (
-                    <span>
-                      Announce (-{ri.trigger_offset_m}m): {ri.announce_lat.toFixed(5)}, {ri.announce_lng.toFixed(5)}
-                    </span>
-                  )}
-                </div>
-                {audit && <div className="text-[11px] text-slate-600">{audit.explanation}</div>}
+                {audit && <div className="text-[11px] text-dv-text-secondary">{audit.explanation}</div>}
               </div>
             );
           })}
         </div>
       )}
 
-      {/* Destination & Unit Observations */}
+      {/* Destination Observations */}
       {(tab === 'all' || tab === 'destination') && destObs.length > 0 && (
         <div className="space-y-2">
-          <div className="text-xs font-semibold text-slate-800">Destination Entrance &amp; Unit Notes</div>
+          <h4 className="text-xs font-bold text-dv-text">Destination Observations</h4>
           {destObs.map((d) => {
             const badge = reliabilityBadge(d.reliability_state);
             const audit = destAuditMap.get(d.id);
             return (
-              <div key={d.id} className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs space-y-1">
+              <div key={d.id} className="rounded-[var(--radius-card)] border border-dv-border bg-dv-surface p-3 text-xs space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-900">
-                    {d.observation_scope} · Address {d.physical_address_id.slice(-4)}
-                    {d.unit_id ? ` · Unit ${d.unit_id.slice(-4)}` : ''}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1">
-                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+                  <span className="font-bold text-dv-text">{d.observation_scope}</span>
+                  <div className="flex items-center gap-1">
+                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
                       {badge.label}
                     </span>
                     {onValidateMemory && (
                       <>
                         <button
                           type="button"
-                          onClick={() =>
-                            void onValidateMemory('DESTINATION_OBSERVATION', d.id, 'CONFIRM')
-                          }
-                          className="rounded border border-emerald-300 bg-white px-1.5 py-0.5 text-[10px] font-medium text-emerald-800 hover:bg-emerald-50"
+                          onClick={() => void onValidateMemory('DESTINATION_OBSERVATION', d.id, 'CONFIRM')}
+                          className="rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] font-medium text-emerald-800 hover:bg-emerald-50 transition-colors"
                         >
-                          Confirm ({activePartnerId})
+                          ✓ Confirm
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            void onValidateMemory('DESTINATION_OBSERVATION', d.id, 'CONFLICT')
-                          }
-                          className="rounded border border-rose-300 bg-white px-1.5 py-0.5 text-[10px] font-medium text-rose-800 hover:bg-rose-50"
+                          onClick={() => void onValidateMemory('DESTINATION_OBSERVATION', d.id, 'CONFLICT')}
+                          className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-[10px] font-medium text-rose-800 hover:bg-rose-50 transition-colors"
                         >
-                          Flag Conflict
+                          ✗ Conflict
                         </button>
                       </>
                     )}
                   </div>
                 </div>
-                <div className="text-slate-800">
+                <p className="text-dv-text">
                   {String(d.semantic_payload?.accessNote ?? d.raw_transcript ?? '')}
-                </div>
-                <div className="flex flex-wrap gap-2 font-mono text-[10px] text-slate-500">
-                  {d.semantic_payload?.houseColour ? (
-                    <span>house: {String(d.semantic_payload.houseColour)}</span>
-                  ) : null}
-                  {d.semantic_payload?.gateColour ? (
-                    <span>gate: {String(d.semantic_payload.gateColour)}</span>
-                  ) : null}
-                  {d.lat !== null && d.lng !== null && (
-                    <span>
-                      entrance: {d.lat.toFixed(6)}, {d.lng.toFixed(6)}
-                    </span>
-                  )}
+                </p>
+                <div className="flex flex-wrap gap-2 font-mono text-[10px] text-dv-text-secondary">
+                  {d.semantic_payload?.houseColour ? <span>house: {String(d.semantic_payload.houseColour)}</span> : null}
+                  {d.semantic_payload?.gateColour ? <span>gate: {String(d.semantic_payload.gateColour)}</span> : null}
+                  {d.lat !== null && d.lng !== null && <span>@ {d.lat.toFixed(6)}, {d.lng.toFixed(6)}</span>}
                 </div>
                 {audit && (
-                  <div className="flex items-center gap-1 text-[11px] text-slate-600">
+                  <div className="flex items-center gap-1 text-[11px] text-dv-text-secondary">
                     {audit.status === 'INCLUDED' ? (
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
                     ) : (

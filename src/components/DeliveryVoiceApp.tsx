@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LayoutPanelLeft, Smartphone, Terminal, Wrench } from 'lucide-react';
+import { Map, Smartphone, Settings, Wrench } from 'lucide-react';
 import type { HealthData } from '@/components/Phase1DashboardClient';
 import type { OrderRecord } from '@/lib/delivery/lifecycle';
 import {
@@ -73,6 +73,10 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
   const [isPlaying, setIsPlaying] = useState(false);
   const [speed, setSpeed] = useState<SimulatorSpeed>(1);
   const [simProgressM, setSimProgressM] = useState(0);
+  const simProgressRef = useRef(0);
+  useEffect(() => {
+    simProgressRef.current = simProgressM;
+  }, [simProgressM]);
   const [accuracyM, setAccuracyM] = useState(6);
   const [jitterEnabled, setJitterEnabled] = useState(false);
   const [offRouteEnabled, setOffRouteEnabled] = useState(false);
@@ -121,6 +125,8 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
   const [voiceTrace, setVoiceTrace] = useState<VoiceTraceData | null>(null);
   const [resetLoading, setResetLoading] = useState(false);
   const [resetMessage, setResetMessage] = useState<string | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const activeOrder = useMemo(
     () => orders.find((o) => o.id === selectedOrderId) ?? orders[0] ?? null,
@@ -153,74 +159,84 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
     const targetOrderId = orderIdOverride ?? selectedOrderId;
     const targetProgress = progressOverride ?? simProgressM;
 
-    const [delivRes, mapRes, inspectRes] = await Promise.all([
-      fetch('/api/deliveries', { cache: 'no-store' }),
-      fetch(
-        `/api/map/context?orderId=${encodeURIComponent(targetOrderId)}&progressM=${encodeURIComponent(String(targetProgress))}`,
-        { cache: 'no-store' }
-      ),
-      fetch(
-        `/api/memory/inspect?orderId=${encodeURIComponent(targetOrderId)}&progressM=${encodeURIComponent(String(targetProgress))}`,
-        { cache: 'no-store' }
-      ),
-    ]);
+    try {
+      setLoadError(null);
+      const [delivRes, mapRes, inspectRes] = await Promise.all([
+        fetch('/api/deliveries', { cache: 'no-store' }),
+        fetch(
+          `/api/map/context?orderId=${encodeURIComponent(targetOrderId)}&progressM=${encodeURIComponent(String(targetProgress))}`,
+          { cache: 'no-store' }
+        ),
+        fetch(
+          `/api/memory/inspect?orderId=${encodeURIComponent(targetOrderId)}&progressM=${encodeURIComponent(String(targetProgress))}`,
+          { cache: 'no-store' }
+        ),
+      ]);
 
-    let latestOrd: OrderRecord | null = null;
-    if (delivRes.ok) {
-      const d = (await delivRes.json()) as { orders: OrderRecord[]; sessions: SessionRow[] };
-      setOrders(d.orders);
-      setSessions(d.sessions);
-      const ord = d.orders.find((o) => o.id === targetOrderId) ?? d.orders[0] ?? null;
-      latestOrd = ord;
-      const sess = ord ? d.sessions.find((s) => s.partner_id === ord.partnerId) : null;
-      if (sess?.context_epoch) {
-        contextEpochRef.current = sess.context_epoch;
+      let latestOrd: OrderRecord | null = null;
+      if (delivRes.ok) {
+        const d = (await delivRes.json()) as { orders: OrderRecord[]; sessions: SessionRow[] };
+        setOrders(d.orders);
+        setSessions(d.sessions);
+        const ord = d.orders.find((o) => o.id === targetOrderId) ?? d.orders[0] ?? null;
+        latestOrd = ord;
+        const sess = ord ? d.sessions.find((s) => s.partner_id === ord.partnerId) : null;
+        if (sess?.context_epoch) {
+          contextEpochRef.current = sess.context_epoch;
+        }
+
+        if (ord) {
+          const resAddr = await fetch('/api/addresses/resolve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              rawAddressText: ord.rawAddressText,
+              unitText: ord.rawUnitText,
+              pinLat: ord.customerPinCoords.lat,
+              pinLng: ord.customerPinCoords.lng,
+              platformName: ord.platformName,
+              persistUnitIfMatched: false,
+            }),
+          });
+          if (resAddr.ok) {
+            setAddressEvidence(await resAddr.json());
+          }
+        }
+      } else {
+        setLoadError(`Unable to load delivery state (${delivRes.status}).`);
       }
 
-      if (ord) {
-        const resAddr = await fetch('/api/addresses/resolve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            rawAddressText: ord.rawAddressText,
-            unitText: ord.rawUnitText,
-            pinLat: ord.customerPinCoords.lat,
-            pinLng: ord.customerPinCoords.lng,
-            platformName: ord.platformName,
-            persistUnitIfMatched: false,
-          }),
-        });
-        if (resAddr.ok) {
-          setAddressEvidence(await resAddr.json());
+      if (mapRes.ok) {
+        const m = await mapRes.json();
+        setNetwork(m.network);
+        if (m.riderContext) {
+          setMapRiderCtx({
+            pickup: m.riderContext.pickupCoords
+              ? {
+                  lat: m.riderContext.pickupCoords.lat,
+                  lng: m.riderContext.pickupCoords.lng,
+                  label: m.riderContext.pickupName,
+                }
+              : null,
+            customerPin: m.riderContext.customerPin,
+            observedEntrance: m.riderContext.observedEntrance,
+            pinToEntranceDisplacementM: m.riderContext.pinToEntranceDisplacementM,
+            landmarks: m.riderContext.eligibleLandmarks ?? [],
+            maneuverMarkers: m.riderContext.eligibleManeuverMarkers ?? [],
+          });
         }
       }
-    }
 
-    if (mapRes.ok) {
-      const m = await mapRes.json();
-      setNetwork(m.network);
-      if (m.riderContext) {
-        setMapRiderCtx({
-          pickup: m.riderContext.pickupCoords
-            ? {
-                lat: m.riderContext.pickupCoords.lat,
-                lng: m.riderContext.pickupCoords.lng,
-                label: m.riderContext.pickupName,
-              }
-            : null,
-          customerPin: m.riderContext.customerPin,
-          observedEntrance: m.riderContext.observedEntrance,
-          pinToEntranceDisplacementM: m.riderContext.pinToEntranceDisplacementM,
-          landmarks: m.riderContext.eligibleLandmarks ?? [],
-          maneuverMarkers: m.riderContext.eligibleManeuverMarkers ?? [],
-        });
+      if (inspectRes.ok) {
+        setInspectData(await inspectRes.json());
       }
+      return latestOrd;
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Network error loading workspace.');
+      return null;
+    } finally {
+      setInitialLoading(false);
     }
-
-    if (inspectRes.ok) {
-      setInspectData(await inspectRes.json());
-    }
-    return latestOrd;
   }, [selectedOrderId, simProgressM]);
 
   useEffect(() => {
@@ -459,6 +475,7 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
     playbackRef.current?.cancelAll(reason);
     setActiveCapture(null);
     setLastTick(null);
+    setLatestSpoken(null);
   }
 
   async function handleSetSafetyState(state: 'MOVING' | 'STOPPED_IN_TRAFFIC' | 'SAFELY_PARKED') {
@@ -557,6 +574,10 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
     cancelContextAndResetLocalAudio(`Switched to Scenario ${scenario}`);
     setSelectedOrderId(targetOrderId);
     setSimProgressM(0);
+    setLatestSpoken(null);
+    setSpokenHistory([]);
+    setVoiceSubmitResult(null);
+    setVoiceTrace(null);
     await loadBackendSnapshots(targetOrderId, 0);
   }
 
@@ -765,35 +786,37 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
   }
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-slate-100 text-slate-900">
-      {/* Clean Top Application Bar */}
-      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-          <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-950 text-xs font-extrabold text-white">
+    <div className="min-h-screen overflow-x-hidden bg-dv-bg text-dv-text">
+      {/* Minimal Application Bar */}
+      <header className="sticky top-0 z-20 border-b border-dv-border bg-dv-surface/95 backdrop-blur">
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-2">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-dv-primary text-[10px] font-extrabold text-white">
               DV
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-sm font-bold text-slate-900 sm:text-base">DeliveryVoice</h1>
-                <span className="hidden rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-950 sm:inline-flex">
-                  Indiranagar Demo Sandbox
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500">
-                Voice-first shared geographical memory for delivery partners
+              <h1 className="text-sm font-bold text-dv-text">DeliveryVoice</h1>
+              <p className="hidden text-[10px] text-dv-text-secondary sm:block">
+                Voice-first shared geographical memory
               </p>
             </div>
+            <span className="hidden rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 border border-amber-200 sm:inline-flex">
+              Demo
+            </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1">
             {/* View Mode Selector */}
-            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+            <div className="inline-flex rounded-lg border border-dv-border bg-slate-50 p-0.5 text-xs">
               <button
                 type="button"
                 onClick={() => setLayoutMode('rider')}
-                className={`inline-flex min-h-[34px] items-center gap-1 rounded-md px-2.5 py-1 font-semibold ${
-                  layoutMode === 'rider' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-white'
+                className={`inline-flex min-h-[32px] items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                  layoutMode === 'rider'
+                    ? 'bg-dv-primary text-white'
+                    : layoutMode === 'split'
+                      ? 'bg-dv-primary text-white lg:bg-transparent lg:text-dv-text-secondary lg:hover:bg-white'
+                      : 'text-dv-text-secondary hover:bg-white'
                 }`}
               >
                 <Smartphone className="h-3.5 w-3.5" /> Rider
@@ -801,35 +824,50 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
               <button
                 type="button"
                 onClick={() => setLayoutMode('split')}
-                className={`hidden min-h-[34px] items-center gap-1 rounded-md px-2.5 py-1 font-semibold lg:inline-flex ${
-                  layoutMode === 'split' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-white'
+                className={`hidden min-h-[32px] items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors lg:inline-flex ${
+                  layoutMode === 'split' ? 'bg-dv-primary text-white' : 'text-dv-text-secondary hover:bg-white'
                 }`}
               >
-                <LayoutPanelLeft className="h-3.5 w-3.5" /> Split View
+                <Map className="h-3.5 w-3.5" /> Split
               </button>
               <button
                 type="button"
                 onClick={() => setLayoutMode('demo')}
-                className={`inline-flex min-h-[34px] items-center gap-1 rounded-md px-2.5 py-1 font-semibold ${
-                  layoutMode === 'demo' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-white'
+                className={`inline-flex min-h-[32px] items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                  layoutMode === 'demo' ? 'bg-dv-primary text-white' : 'text-dv-text-secondary hover:bg-white'
                 }`}
               >
-                <Terminal className="h-3.5 w-3.5" /> Demo Control
+                <Settings className="h-3.5 w-3.5" /> Control
               </button>
             </div>
 
             <Link
               href="/diagnostics"
-              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              title="System Diagnostics"
+              aria-label="System Diagnostics"
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-dv-border bg-dv-surface px-2.5 py-1 text-xs font-medium text-dv-text-secondary hover:bg-slate-50 transition-colors"
             >
-              <Wrench className="h-3.5 w-3.5" /> Diagnostics
+              <Wrench className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Diagnostics</span>
             </Link>
           </div>
         </div>
       </header>
 
-      {/* Main Responsive Cockpit + Judge Control Centre */}
-      <main className="mx-auto max-w-[1440px] p-3 sm:p-4 lg:p-5">
+      {/* Main Content */}
+      <main className="mx-auto max-w-[1440px] p-2.5 sm:p-4 lg:p-5">
+        {loadError && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-card)] border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900">
+            <span>{loadError}</span>
+            <button
+              type="button"
+              onClick={() => void loadBackendSnapshots()}
+              className="rounded-lg bg-rose-700 px-3 py-1.5 font-semibold text-white hover:bg-rose-800"
+            >
+              Retry
+            </button>
+          </div>
+        )}
         <div
           className={
             layoutMode === 'split'
@@ -837,13 +875,13 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
               : 'mx-auto max-w-4xl'
           }
         >
-          {/* Rider Mode Pane (default mobile view, left 5 cols on desktop split) */}
+          {/* Rider Pane — 7 cols on desktop split (~60%) */}
           {(layoutMode === 'rider' || layoutMode === 'split') && (
             <section
               className={
                 layoutMode === 'split'
-                  ? 'lg:col-span-5'
-                  : 'w-full'
+                  ? 'min-w-0 lg:col-span-7'
+                  : 'min-w-0 w-full'
               }
             >
               <RiderModeCockpit
@@ -873,6 +911,7 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
                   setAudioUnlocked(true);
                 }}
                 latestSpoken={latestSpoken}
+                initialLoading={initialLoading}
                 activeCapture={activeCapture}
                 voiceSubmitResult={voiceSubmitResult}
                 onChangePartnerLanguage={handleChangeLanguage}
@@ -893,13 +932,13 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
             </section>
           )}
 
-          {/* Demonstration Control Centre (hidden on mobile unless switched to Demo tab; right 7 cols on desktop split) */}
+          {/* Demo Control Pane — 5 cols on desktop split (~40%) */}
           {(layoutMode === 'demo' || layoutMode === 'split') && (
             <section
               className={
                 layoutMode === 'split'
-                  ? 'hidden lg:col-span-7 lg:block'
-                  : 'w-full'
+                  ? 'hidden min-w-0 lg:col-span-5 lg:block'
+                  : 'min-w-0 w-full'
               }
             >
               <DemoControlCentre
@@ -939,6 +978,10 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
                 onScrubProgress={(m) => {
                   // Clarification 7: scrubbing updates coordinates without invalidating completed DB cues
                   setIsPlaying(false);
+                  if (latestSpoken && m + 15 < latestSpoken.progressM) {
+                    setLatestSpoken(null);
+                  }
+                  simProgressRef.current = m;
                   setSimProgressM(m);
                   void sendSerializedNavigationTick(m, {
                     parkedConfirmed: activeSession?.safety_state === 'SAFELY_PARKED',
@@ -950,8 +993,12 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
                   setIsPlaying(false);
                   const nextM = Math.max(
                     0,
-                    Math.min(activeOrder.route.totalLengthM, simProgressM + deltaM)
+                    Math.min(activeOrder.route.totalLengthM, simProgressRef.current + deltaM)
                   );
+                  if (latestSpoken && nextM + 15 < latestSpoken.progressM) {
+                    setLatestSpoken(null);
+                  }
+                  simProgressRef.current = nextM;
                   setSimProgressM(nextM);
                   void sendSerializedNavigationTick(nextM, {
                     parkedConfirmed: activeSession?.safety_state === 'SAFELY_PARKED',
