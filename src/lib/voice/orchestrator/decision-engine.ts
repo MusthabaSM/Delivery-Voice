@@ -14,7 +14,7 @@ import type { SupportedVoiceLanguage } from '@/lib/voice/semantic-contract';
 
 export type CueSource = 'BASELINE_ROUTING' | 'RIDER_MEMORY' | 'FUSED';
 
-export type CuePriority = 100 | 90 | 80 | 60 | 50 | 40 | 30;
+export type CuePriority = 100 | 95 | 90 | 80 | 60 | 50 | 45 | 40 | 30;
 
 export interface OrchestratedCue {
   cueKey: string;
@@ -26,6 +26,7 @@ export interface OrchestratedCue {
     | 'FINAL_APPROACH_ENTRANCE'
     | 'LANDMARK_PASS'
     | 'BASELINE_ROUTE_CUE'
+    | 'CONTINUE_STRAIGHT'
     | 'STOP_ORIENTATION'
     | 'DESTINATION_ARRIVED'
     | 'OFF_ROUTE_REASSESS';
@@ -35,6 +36,7 @@ export interface OrchestratedCue {
   spokenText: string;
   triggerStartM: number;
   expiresAtProgressM: number;
+  maneuverProgressM?: number | null;
   ttlMs: number;
   landmarkName?: string | null;
   actionType?: string | null;
@@ -53,9 +55,90 @@ export interface OrchestrationTickResult {
   activeSegmentId: string | null;
   inFinalApproach: boolean;
   contextEpoch: number;
+  reconciledSeek?: boolean;
   eligibleCues: OrchestratedCue[];
   suppressedStaleCueKeys: string[];
   suppressedConflictCueKeys: string[];
+}
+
+export interface ProactiveLeadParams {
+  groundSpeedMps: number;
+  advanceLeadM: number;
+  immediateLeadM: number;
+  latencyMarginM: number;
+}
+
+/**
+ * Computes speed- and synthesis-latency-aware lead distances so turn warnings trigger
+ * early enough at 0.5x, 1x, 2x, and 4x without firing after a maneuver is passed.
+ */
+export function computeProactiveLeadParams(params: {
+  speedKmh: number;
+  simSpeedMultiplier?: 0.5 | 1 | 2 | 4;
+  isSeek?: boolean;
+}): ProactiveLeadParams {
+  const groundSpeedMps = params.simSpeedMultiplier
+    ? 10 * params.simSpeedMultiplier
+    : Math.max(9, params.speedKmh / 3.6);
+  const advanceLeadM = Math.max(55, Math.min(180, Math.round(groundSpeedMps * 4.2)));
+  const immediateLeadM = Math.max(20, Math.min(48, Math.round(groundSpeedMps * 1.6)));
+  // Minimum distance before maneuver needed for TTS latency + speech clarity during active playback
+  const latencyMarginM = params.isSeek ? 1 : Math.round(groundSpeedMps * 0.85);
+  return {
+    groundSpeedMps,
+    advanceLeadM,
+    immediateLeadM,
+    latencyMarginM,
+  };
+}
+
+function computeStraightStretchAhead(
+  route: ComputedRoute,
+  progressM: number
+): {
+  stepIdx: number;
+  roadName: string;
+  stretchStartM: number;
+  stretchEndM: number;
+  remainingStraightM: number;
+  justExitedTurn: boolean;
+} | null {
+  if (route.steps.length === 0) return null;
+
+  let stepIdx = route.steps.length - 1;
+  for (let i = 0; i < route.steps.length; i += 1) {
+    if (progressM <= route.steps[i].endProgressM || i === route.steps.length - 1) {
+      stepIdx = i;
+      break;
+    }
+  }
+
+  let stretchEndIdx = stepIdx;
+  while (stretchEndIdx < route.steps.length - 1) {
+    const action = baselineActionBetweenSteps(
+      route.steps[stretchEndIdx].bearingDeg,
+      route.steps[stretchEndIdx + 1].bearingDeg
+    );
+    if (action !== 'GO_STRAIGHT') break;
+    stretchEndIdx += 1;
+  }
+
+  const curStep = route.steps[stepIdx];
+  const stretchEndM = route.steps[stretchEndIdx].endProgressM;
+  const remainingStraightM = Math.max(0, Math.round(stretchEndM - progressM));
+  const justExitedTurn =
+    stepIdx > 0 &&
+    baselineActionBetweenSteps(route.steps[stepIdx - 1].bearingDeg, curStep.bearingDeg) !==
+      'GO_STRAIGHT';
+
+  return {
+    stepIdx,
+    roadName: curStep.roadName,
+    stretchStartM: curStep.startProgressM,
+    stretchEndM,
+    remainingStraightM,
+    justExitedTurn,
+  };
 }
 
 function computeJitterToleranceM(accuracyM: number): number {
@@ -85,6 +168,10 @@ export async function evaluateNavigationTick(
     parkedConfirmed: boolean;
     targetLang?: SupportedVoiceLanguage;
     expectedEpoch?: number;
+    simSpeedMultiplier?: 0.5 | 1 | 2 | 4;
+    isSeek?: boolean;
+    seekProgressM?: number;
+    interactionReason?: 'PLAYBACK' | 'SEEK' | 'RESUME' | 'START';
   }
 ): Promise<OrchestrationTickResult> {
   const safetyState: 'MOVING' | 'STOPPED_IN_TRAFFIC' | 'SAFELY_PARKED' =
@@ -98,14 +185,16 @@ export async function evaluateNavigationTick(
   const sessRes = await client.query<{
     active_order_id: string | null;
     context_epoch: string;
+    route_progress_m: number | null;
   }>(
-    `SELECT active_order_id, COALESCE(context_epoch, 1)::text AS context_epoch
+    `SELECT active_order_id, COALESCE(context_epoch, 1)::text AS context_epoch, route_progress_m
      FROM partner_sessions
      WHERE partner_id = $1
      FOR UPDATE`,
     [input.partnerId]
   );
   const currentEpoch = Number(sessRes.rows[0]?.context_epoch ?? 1);
+  const previousProgressM = Number(sessRes.rows[0]?.route_progress_m ?? 0);
   if (input.expectedEpoch !== undefined && currentEpoch !== input.expectedEpoch) {
     throw new LifecycleTransitionError(
       `Stale navigation context epoch (${input.expectedEpoch} != ${currentEpoch}); tick rejected without mutating server state.`,
@@ -159,6 +248,26 @@ export async function evaluateNavigationTick(
   const jitterToleranceM = computeJitterToleranceM(input.accuracyM);
   const isOffRoute = proj.distanceToRouteM > jitterToleranceM;
 
+  const activeProgressM =
+    input.isSeek && !isOffRoute && typeof input.seekProgressM === 'number'
+      ? Number(Math.max(0, Math.min(route.totalLengthM, input.seekProgressM)).toFixed(2))
+      : proj.progressM;
+
+  const jumpedBackward = activeProgressM + 8 < previousProgressM;
+  const reconciledSeek = Boolean(input.isSeek || jumpedBackward);
+
+  let effectiveEpoch = currentEpoch;
+  if (reconciledSeek) {
+    const epochBump = await client.query<{ context_epoch: string }>(
+      `UPDATE partner_sessions
+       SET context_epoch = COALESCE(context_epoch, 1) + 1, updated_at = now()
+       WHERE partner_id = $1
+       RETURNING context_epoch::text`,
+      [input.partnerId]
+    );
+    effectiveEpoch = Number(epochBump.rows[0]?.context_epoch ?? currentEpoch + 1);
+  }
+
   await updatePartnerSessionState(client, {
     partnerId: input.partnerId,
     safetyState,
@@ -167,7 +276,7 @@ export async function evaluateNavigationTick(
     lng: input.lng,
     bearingDeg: proj.activeStep?.bearingDeg ?? 0,
     segmentId: proj.activeStep?.segmentId ?? null,
-    routeProgressM: proj.progressM,
+    routeProgressM: activeProgressM,
   });
 
   await client.query(
@@ -175,25 +284,44 @@ export async function evaluateNavigationTick(
     [input.partnerId, isOffRoute ? 'OFF_ROUTE' : 'ON_ROUTE', input.accuracyM]
   );
 
-  // Load existing session cue states
-  const existingCuesRes = await client.query<{ cue_key: string; outcome: string }>(
-    `SELECT cue_key, outcome FROM session_announced_cues WHERE order_id = $1`,
+  // Load existing session cue states (stale in-flight QUEUED/PLAYING states older than 12s never permanently mute cues)
+  const existingCuesRes = await client.query<{
+    cue_key: string;
+    outcome: string;
+    is_recent_inflight: boolean;
+  }>(
+    `SELECT cue_key, outcome,
+            (outcome IN ('QUEUED', 'PLAYING') AND updated_at > now() - interval '12 seconds') AS is_recent_inflight
+     FROM session_announced_cues
+     WHERE order_id = $1`,
     [order.id]
   );
   const cueStateMap = new Map(existingCuesRes.rows.map((r) => [r.cue_key, r.outcome]));
+  const activeInflightCues = new Set(
+    existingCuesRes.rows.filter((r) => r.is_recent_inflight).map((r) => r.cue_key)
+  );
 
-  const TERMINAL_OUTCOMES = new Set(['SPOKEN', 'SKIPPED_STALE', 'SUPPRESSED_CONFLICT', 'EXPIRED', 'QUEUED', 'PLAYING']);
+  const TERMINAL_OUTCOMES = new Set(['SPOKEN', 'SKIPPED_STALE', 'SUPPRESSED_CONFLICT']);
 
   if (isOffRoute) {
-    const offRouteKey = `nav:off_route:${order.id}:${Math.round(proj.progressM / 50)}`;
+    const offRouteKey = `nav:off_route:${order.id}:${Math.round(activeProgressM / 50)}`;
+    if (reconciledSeek) {
+      await client.query(
+        `DELETE FROM session_announced_cues WHERE order_id = $1 AND cue_key LIKE 'nav:off_route:%' AND outcome <> 'SUPPRESSED_CONFLICT'`,
+        [order.id]
+      );
+      cueStateMap.delete(offRouteKey);
+      activeInflightCues.delete(offRouteKey);
+    }
     const eligibleCues: OrchestratedCue[] = [];
-    if (!cueStateMap.has(offRouteKey)) {
+    const offOutcome = cueStateMap.get(offRouteKey);
+    if (!((offOutcome && TERMINAL_OUTCOMES.has(offOutcome)) || activeInflightCues.has(offRouteKey))) {
       const text = renderMultilingualGuidance({ kind: 'OFF_ROUTE_REASSESS', lang });
       await client.query(
         `INSERT INTO session_announced_cues (order_id, cue_key, outcome, progress_m, spoken_text, language_used, cue_source)
          VALUES ($1, $2, 'ELIGIBLE', $3, $4, $5, 'BASELINE_ROUTING')
          ON CONFLICT (order_id, cue_key) DO NOTHING`,
-        [order.id, offRouteKey, proj.progressM, text, lang]
+        [order.id, offRouteKey, activeProgressM, text, lang]
       );
       eligibleCues.push({
         cueKey: offRouteKey,
@@ -216,12 +344,13 @@ export async function evaluateNavigationTick(
       orderStatus: order.status,
       safetyState,
       navState: 'OFF_ROUTE',
-      routeProgressM: proj.progressM,
+      routeProgressM: activeProgressM,
       distanceToRouteM: proj.distanceToRouteM,
       jitterToleranceM,
       activeSegmentId: null,
       inFinalApproach: false,
-      contextEpoch: currentEpoch,
+      contextEpoch: effectiveEpoch,
+      reconciledSeek,
       eligibleCues,
       suppressedStaleCueKeys: [],
       suppressedConflictCueKeys: [],
@@ -232,28 +361,20 @@ export async function evaluateNavigationTick(
   const liveMemory = await retrieveContextMemories(client, {
     orderId: order.id,
     route,
-    currentProgressM: proj.progressM,
+    currentProgressM: activeProgressM,
   });
+
+  const lead = computeProactiveLeadParams({
+    speedKmh: input.speedKmh,
+    simSpeedMultiplier: input.simSpeedMultiplier,
+    isSeek: reconciledSeek,
+  });
+  const straightStretch = computeStraightStretchAhead(route, activeProgressM);
 
   const candidates: Array<OrchestratedCue & { skipIfAlreadyPassed?: boolean }> = [];
   const suppressedConflictCueKeys: string[] = [];
 
-  // 1. Stop activation orientation cue (near start of route)
-  candidates.push({
-    cueKey: `lifecycle:start:${order.id}`,
-    orderId: order.id,
-    priority: 30,
-    category: 'STOP_ORIENTATION',
-    source: 'BASELINE_ROUTING',
-    provenance: ['BASELINE_ROUTING'],
-    language: lang,
-    spokenText: renderMultilingualGuidance({ kind: 'STOP_ORIENTATION', lang }),
-    triggerStartM: 0,
-    expiresAtProgressM: Math.min(35, route.totalLengthM),
-    ttlMs: 12000,
-  });
-
-  // 2. Build baseline route turn cues from connected route steps
+  // 1. Build baseline route turn cues from connected route steps
   const baselineTurnCues: Array<{
     cueKey: string;
     maneuverProgressM: number;
@@ -279,7 +400,7 @@ export async function evaluateNavigationTick(
     }
   }
 
-  // 3. Fuse baseline turns with live non-conflicting rider memory cues (Clarification 5)
+  // 2. Fuse baseline turns with live non-conflicting rider memory cues (Clarification 5)
   const fusedLandmarkIds = new Set<string>();
   const fusedBaselineKeys = new Set<string>();
 
@@ -292,10 +413,14 @@ export async function evaluateNavigationTick(
         `INSERT INTO session_announced_cues (order_id, cue_key, outcome, progress_m, cue_source)
          VALUES ($1, $2, 'SUPPRESSED_CONFLICT', $3, 'RIDER_MEMORY')
          ON CONFLICT (order_id, cue_key) DO UPDATE SET outcome = 'SUPPRESSED_CONFLICT', updated_at = now()`,
-        [order.id, instrKey, proj.progressM]
+        [order.id, instrKey, activeProgressM]
       );
       suppressedConflictCueKeys.push(instrKey);
 
+      const triggerStart = Math.max(
+        0,
+        Math.min(rc.announcementProgressM, rc.maneuverProgressM - lead.advanceLeadM)
+      );
       candidates.push({
         cueKey: `conflict_caution:${rc.instructionId}`,
         orderId: order.id,
@@ -304,15 +429,20 @@ export async function evaluateNavigationTick(
         source: 'RIDER_MEMORY',
         provenance: ['RIDER_MEMORY'],
         language: lang,
-        spokenText: renderMultilingualGuidance({ kind: 'CONFLICT_CAUTION', lang }),
-        triggerStartM: rc.announcementProgressM,
-        expiresAtProgressM: rc.maneuverProgressM + 15,
+        landmarkName: rc.landmarkName ?? null,
+        spokenText: renderMultilingualGuidance({
+          kind: 'CONFLICT_CAUTION',
+          lang,
+          landmarkName: rc.landmarkName ?? null,
+        }),
+        triggerStartM: triggerStart,
+        expiresAtProgressM: Math.max(triggerStart + 1, rc.maneuverProgressM + 10),
         ttlMs: 15000,
       });
       continue;
     }
 
-    if (rc.actionType === 'TURN_RIGHT' || rc.actionType === 'TURN_LEFT' || rc.actionType === 'GO_STRAIGHT') {
+    if (rc.actionType === 'TURN_RIGHT' || rc.actionType === 'TURN_LEFT' || rc.actionType === 'U_TURN' || rc.actionType === 'GO_STRAIGHT') {
       const matchingBase = baselineTurnCues.find(
         (b) =>
           b.incomingSegmentId === rc.incomingSegmentId &&
@@ -320,66 +450,125 @@ export async function evaluateNavigationTick(
           b.actionType === rc.actionType
       );
 
+      const targetManeuverM = matchingBase?.maneuverProgressM ?? rc.maneuverProgressM;
+      const baseLead = Math.max(25, Math.round(targetManeuverM - rc.announcementProgressM));
+      const effectiveTriggerM = Math.max(
+        0,
+        Math.min(rc.announcementProgressM, targetManeuverM - Math.max(baseLead, lead.advanceLeadM))
+      );
+      // Never allow an upcoming turn to announce AFTER the junction has been crossed
+      const expiresAtM = Math.max(effectiveTriggerM + 1, targetManeuverM - 1);
+      const liveDistM = Math.max(5, Math.round(targetManeuverM - activeProgressM));
+
       if (matchingBase) {
         fusedBaselineKeys.add(matchingBase.cueKey);
         if (rc.landmarkId) fusedLandmarkIds.add(rc.landmarkId);
 
-        const distAhead = Math.max(10, Math.round(rc.maneuverProgressM - rc.announcementProgressM));
-        candidates.push({
-          cueKey: `fused:${rc.instructionId}`,
-          orderId: order.id,
-          priority: 90,
-          category: 'IMMINENT_TURN',
-          source: 'FUSED',
-          provenance: ['BASELINE_ROUTING', 'RIDER_MEMORY'],
-          language: lang,
-          spokenText: rc.landmarkName
-            ? renderMultilingualGuidance({
-                kind: 'FUSED_LANDMARK_TURN',
+        const advanceKey = `fused:${rc.instructionId}`;
+        const advanceText = rc.landmarkName
+          ? renderMultilingualGuidance({
+              kind: 'FUSED_LANDMARK_TURN',
+              lang,
+              landmarkName: rc.landmarkName,
+              actionType: rc.actionType,
+              roadName: matchingBase.roadName,
+              distanceM: liveDistM,
+            })
+          : renderMultilingualGuidance({
+              kind: 'ROUTE_TURN',
+              lang,
+              actionType: rc.actionType,
+              roadName: matchingBase.roadName,
+              distanceM: liveDistM,
+            });
+
+        if (
+          reconciledSeek ||
+          (input.simSpeedMultiplier ?? 1) < 2 ||
+          targetManeuverM - activeProgressM >= lead.latencyMarginM
+        ) {
+          candidates.push({
+            cueKey: advanceKey,
+            orderId: order.id,
+            priority: 90,
+            category: 'IMMINENT_TURN',
+            source: 'FUSED',
+            provenance: ['BASELINE_ROUTING', 'RIDER_MEMORY'],
+            language: lang,
+            spokenText: advanceText,
+            triggerStartM: effectiveTriggerM,
+            expiresAtProgressM: expiresAtM,
+            maneuverProgressM: targetManeuverM,
+            ttlMs: 18000,
+            landmarkName: rc.landmarkName,
+            actionType: rc.actionType,
+            roadName: matchingBase.roadName,
+          });
+        }
+
+        // Concise short immediate-turn reminder when advance notice already fired well upstream
+        if (!reconciledSeek && cueStateMap.get(advanceKey) === 'SPOKEN') {
+          const immTriggerM = Math.max(effectiveTriggerM + 15, targetManeuverM - lead.immediateLeadM);
+          if (
+            immTriggerM < expiresAtM &&
+            targetManeuverM - activeProgressM >= Math.max(6, lead.latencyMarginM)
+          ) {
+            candidates.push({
+              cueKey: `immediate:${advanceKey}`,
+              orderId: order.id,
+              priority: 95,
+              category: 'IMMINENT_TURN',
+              source: 'FUSED',
+              provenance: ['BASELINE_ROUTING', 'RIDER_MEMORY'],
+              language: lang,
+              spokenText: renderMultilingualGuidance({
+                kind: 'IMMEDIATE_TURN',
                 lang,
                 landmarkName: rc.landmarkName,
                 actionType: rc.actionType,
                 roadName: matchingBase.roadName,
-                distanceM: distAhead,
-              })
-            : renderMultilingualGuidance({
-                kind: 'ROUTE_TURN',
-                lang,
-                actionType: rc.actionType,
-                roadName: matchingBase.roadName,
-                distanceM: distAhead,
               }),
-          triggerStartM: rc.announcementProgressM,
-          expiresAtProgressM: rc.maneuverProgressM + 15,
-          ttlMs: 20000,
-          landmarkName: rc.landmarkName,
-          actionType: rc.actionType,
-          roadName: matchingBase.roadName,
-        });
+              triggerStartM: immTriggerM,
+              expiresAtProgressM: expiresAtM,
+              maneuverProgressM: targetManeuverM,
+              ttlMs: 8000,
+              landmarkName: rc.landmarkName,
+              actionType: rc.actionType,
+              roadName: matchingBase.roadName,
+            });
+          }
+        }
         continue;
       }
 
-      candidates.push({
-        cueKey: instrKey,
-        orderId: order.id,
-        priority: 90,
-        category: 'IMMINENT_TURN',
-        source: 'RIDER_MEMORY',
-        provenance: ['RIDER_MEMORY'],
-        language: lang,
-        spokenText: renderMultilingualGuidance({
-          kind: rc.landmarkName ? 'FUSED_LANDMARK_TURN' : 'ROUTE_TURN',
-          lang,
+      if (
+        reconciledSeek ||
+        (input.simSpeedMultiplier ?? 1) < 2 ||
+        targetManeuverM - activeProgressM >= lead.latencyMarginM
+      ) {
+        candidates.push({
+          cueKey: instrKey,
+          orderId: order.id,
+          priority: 90,
+          category: 'IMMINENT_TURN',
+          source: 'RIDER_MEMORY',
+          provenance: ['RIDER_MEMORY'],
+          language: lang,
+          spokenText: renderMultilingualGuidance({
+            kind: rc.landmarkName ? 'FUSED_LANDMARK_TURN' : 'ROUTE_TURN',
+            lang,
+            landmarkName: rc.landmarkName,
+            actionType: rc.actionType,
+            distanceM: liveDistM,
+          }),
+          triggerStartM: effectiveTriggerM,
+          expiresAtProgressM: expiresAtM,
+          maneuverProgressM: targetManeuverM,
+          ttlMs: 18000,
           landmarkName: rc.landmarkName,
           actionType: rc.actionType,
-          distanceM: Math.max(10, Math.round(rc.maneuverProgressM - rc.announcementProgressM)),
-        }),
-        triggerStartM: rc.announcementProgressM,
-        expiresAtProgressM: rc.maneuverProgressM + 15,
-        ttlMs: 20000,
-        landmarkName: rc.landmarkName,
-        actionType: rc.actionType,
-      });
+        });
+      }
     }
   }
 
@@ -388,6 +577,13 @@ export async function evaluateNavigationTick(
     if (rc.actionType !== 'LANDMARK_PASS' && rc.actionType !== 'LANDMARK_NOTE') continue;
     if (rc.conflictWarning || !rc.eligibleForDefinitiveGuidance) continue;
     if (rc.landmarkId && fusedLandmarkIds.has(rc.landmarkId)) continue;
+
+    const targetLmM = rc.landmarkProgressM ?? rc.maneuverProgressM;
+    const effectiveLmTriggerM = Math.max(
+      0,
+      Math.min(rc.announcementProgressM, targetLmM - Math.max(30, lead.advanceLeadM))
+    );
+    const liveLmDistM = Math.max(5, Math.round(targetLmM - activeProgressM));
 
     candidates.push({
       cueKey: `route_instr:${rc.instructionId}`,
@@ -401,39 +597,161 @@ export async function evaluateNavigationTick(
         kind: 'LANDMARK_PASS',
         lang,
         landmarkName: rc.landmarkName,
-        distanceM: Math.max(10, Math.round((rc.landmarkProgressM ?? rc.maneuverProgressM) - rc.announcementProgressM)),
+        distanceM: liveLmDistM,
       }),
-      triggerStartM: rc.announcementProgressM,
-      expiresAtProgressM: (rc.landmarkProgressM ?? rc.maneuverProgressM) + 15,
-      ttlMs: 18000,
+      triggerStartM: effectiveLmTriggerM,
+      expiresAtProgressM: Math.max(effectiveLmTriggerM + 1, targetLmM + 8),
+      ttlMs: 16000,
       landmarkName: rc.landmarkName,
     });
   }
 
-  // Remaining unfused baseline route turn cues
+  // Remaining unfused baseline route turn cues (speed-aware + dynamic distance, never past maneuver)
   for (const base of baselineTurnCues) {
     if (fusedBaselineKeys.has(base.cueKey)) continue;
-    candidates.push({
-      cueKey: base.cueKey,
-      orderId: order.id,
-      priority: 50,
-      category: 'BASELINE_ROUTE_CUE',
-      source: 'BASELINE_ROUTING',
-      provenance: ['BASELINE_ROUTING'],
-      language: lang,
-      spokenText: renderMultilingualGuidance({
-        kind: 'ROUTE_TURN',
-        lang,
+    const effectiveTriggerM = Math.max(0, base.maneuverProgressM - lead.advanceLeadM);
+    const expiresAtM = Math.max(effectiveTriggerM + 1, base.maneuverProgressM - 1);
+    const liveDistM = Math.max(5, Math.round(base.maneuverProgressM - activeProgressM));
+
+    if (
+      reconciledSeek ||
+      (input.simSpeedMultiplier ?? 1) < 2 ||
+      base.maneuverProgressM - activeProgressM >= lead.latencyMarginM
+    ) {
+      candidates.push({
+        cueKey: base.cueKey,
+        orderId: order.id,
+        priority: 50,
+        category: 'BASELINE_ROUTE_CUE',
+        source: 'BASELINE_ROUTING',
+        provenance: ['BASELINE_ROUTING'],
+        language: lang,
+        spokenText: renderMultilingualGuidance({
+          kind: 'ROUTE_TURN',
+          lang,
+          actionType: base.actionType,
+          roadName: base.roadName,
+          distanceM: liveDistM,
+        }),
+        triggerStartM: effectiveTriggerM,
+        expiresAtProgressM: expiresAtM,
+        maneuverProgressM: base.maneuverProgressM,
+        ttlMs: 16000,
         actionType: base.actionType,
         roadName: base.roadName,
-        distanceM: 45,
-      }),
-      triggerStartM: Math.max(0, base.maneuverProgressM - 45),
-      expiresAtProgressM: base.maneuverProgressM + 15,
-      ttlMs: 18000,
-      actionType: base.actionType,
-      roadName: base.roadName,
-    });
+      });
+    }
+
+    if (!reconciledSeek && cueStateMap.get(base.cueKey) === 'SPOKEN') {
+      const immTriggerM = Math.max(effectiveTriggerM + 15, base.maneuverProgressM - lead.immediateLeadM);
+      if (
+        immTriggerM < expiresAtM &&
+        base.maneuverProgressM - activeProgressM >= Math.max(6, lead.latencyMarginM)
+      ) {
+        candidates.push({
+          cueKey: `immediate:${base.cueKey}`,
+          orderId: order.id,
+          priority: 95,
+          category: 'IMMINENT_TURN',
+          source: 'BASELINE_ROUTING',
+          provenance: ['BASELINE_ROUTING'],
+          language: lang,
+          spokenText: renderMultilingualGuidance({
+            kind: 'IMMEDIATE_TURN',
+            lang,
+            actionType: base.actionType,
+            roadName: base.roadName,
+          }),
+          triggerStartM: immTriggerM,
+          expiresAtProgressM: expiresAtM,
+          maneuverProgressM: base.maneuverProgressM,
+          ttlMs: 8000,
+          actionType: base.actionType,
+          roadName: base.roadName,
+        });
+      }
+    }
+  }
+
+  // 3. Straight-road confirmation (start, post-turn straight stretch, or explicit seek/resume on straight stretch)
+  if (order.status === 'STOP_ACTIVATED' && straightStretch) {
+    const straightLm = liveMemory.routeCues.find(
+      (rc) =>
+        rc.actionType === 'LANDMARK_PASS' &&
+        !rc.conflictWarning &&
+        rc.eligibleForDefinitiveGuidance &&
+        (rc.landmarkProgressM ?? rc.maneuverProgressM) >= activeProgressM + 5 &&
+        (rc.landmarkProgressM ?? rc.maneuverProgressM) <= straightStretch.stretchEndM - 5
+    );
+    const hasStraightStart = activeProgressM <= 25 && straightStretch.remainingStraightM >= 55;
+    if (hasStraightStart) {
+      const startExpM = Math.min(35, Math.max(5, straightStretch.stretchEndM - 15));
+      candidates.push({
+        cueKey: `straight:start:${order.id}`,
+        orderId: order.id,
+        priority: 45,
+        category: 'CONTINUE_STRAIGHT',
+        source: 'BASELINE_ROUTING',
+        provenance: ['BASELINE_ROUTING'],
+        language: lang,
+        spokenText: renderMultilingualGuidance({
+          kind: 'CONTINUE_STRAIGHT',
+          lang,
+          roadName: straightStretch.roadName,
+          distanceM: straightStretch.remainingStraightM,
+          landmarkName: straightLm?.landmarkName ?? null,
+        }),
+        triggerStartM: 0,
+        expiresAtProgressM: startExpM,
+        ttlMs: 10000,
+        roadName: straightStretch.roadName,
+      });
+    } else if (straightStretch.justExitedTurn && straightStretch.remainingStraightM >= 45) {
+      const segTrigger = straightStretch.stretchStartM + 2;
+      const segExpire = Math.min(
+        straightStretch.stretchStartM + 35,
+        Math.max(segTrigger + 5, straightStretch.stretchEndM - 15)
+      );
+      if (segExpire > segTrigger) {
+        candidates.push({
+          cueKey: `straight:after_turn:${route.steps[straightStretch.stepIdx]?.segmentId ?? straightStretch.stepIdx}`,
+          orderId: order.id,
+          priority: 45,
+          category: 'CONTINUE_STRAIGHT',
+          source: 'BASELINE_ROUTING',
+          provenance: ['BASELINE_ROUTING'],
+          language: lang,
+          spokenText: renderMultilingualGuidance({
+            kind: 'CONTINUE_STRAIGHT',
+            lang,
+            roadName: straightStretch.roadName,
+            distanceM: straightStretch.remainingStraightM,
+            landmarkName: straightLm?.landmarkName ?? null,
+          }),
+          triggerStartM: segTrigger,
+          expiresAtProgressM: segExpire,
+          ttlMs: 10000,
+          roadName: straightStretch.roadName,
+        });
+      }
+    }
+
+    // Fallback start orientation only if no straight start or imminent turn owns [0..25m]
+    if (!hasStraightStart && activeProgressM < 20 && route.totalLengthM > 15) {
+      candidates.push({
+        cueKey: `lifecycle:start:${order.id}`,
+        orderId: order.id,
+        priority: 30,
+        category: 'STOP_ORIENTATION',
+        source: 'BASELINE_ROUTING',
+        provenance: ['BASELINE_ROUTING'],
+        language: lang,
+        spokenText: renderMultilingualGuidance({ kind: 'STOP_ORIENTATION', lang }),
+        triggerStartM: 0,
+        expiresAtProgressM: Math.min(25, route.totalLengthM),
+        ttlMs: 10000,
+      });
+    }
   }
 
   // 4. Final-approach building entrance & unit access cues BEFORE DESTINATION_ARRIVED
@@ -449,6 +767,13 @@ export async function evaluateNavigationTick(
     if (conflictingDest) {
       const confKey = `dest_conflict:${order.id}`;
       suppressedConflictCueKeys.push(confKey);
+      const conflictDestCue = liveMemory.destinationCues.find((d) => d.conflictWarning);
+      const destNearby = conflictDestCue?.semanticPayload?.nearbyLandmark as string | undefined;
+      const conflictLandmarkLabel =
+        liveMemory.resolvedBuildingName
+          ? `${liveMemory.resolvedBuildingName} entrance`
+          : destNearby || liveMemory.buildingEntrance?.buildingName || 'Destination entrance';
+
       candidates.push({
         cueKey: confKey,
         orderId: order.id,
@@ -457,14 +782,20 @@ export async function evaluateNavigationTick(
         source: 'RIDER_MEMORY',
         provenance: ['RIDER_MEMORY'],
         language: lang,
-        spokenText: renderMultilingualGuidance({ kind: 'CONFLICT_CAUTION', lang }),
+        landmarkName: conflictLandmarkLabel,
+        spokenText: renderMultilingualGuidance({
+          kind: 'CONFLICT_CAUTION',
+          lang,
+          landmarkName: conflictLandmarkLabel,
+        }),
         triggerStartM: liveMemory.finalApproachStartM,
         expiresAtProgressM: route.totalLengthM + 25,
         ttlMs: 25000,
       });
     } else if (entranceObs || liveMemory.buildingEntrance) {
+      const payload = entranceObs?.semanticPayload ?? {};
       const desc =
-        (entranceObs?.semanticPayload?.accessNote as string | undefined) ??
+        (payload.accessNote as string | undefined) ??
         liveMemory.buildingEntrance?.description ??
         'verified building entrance';
       const unitNote = (unitObs?.semanticPayload?.accessNote as string | undefined) ?? null;
@@ -482,6 +813,21 @@ export async function evaluateNavigationTick(
           lang,
           entranceDesc: desc,
           unitNote,
+          visualDetails: entranceObs
+            ? {
+                houseColour: (payload.houseColour as string | null | undefined) ?? null,
+                gateColour: (payload.gateColour as string | null | undefined) ?? null,
+                buildingType: (payload.buildingType as string | null | undefined) ?? null,
+                floorsCount: (payload.floorsCount as number | null | undefined) ?? null,
+                nearbyLandmark: (payload.nearbyLandmark as string | null | undefined) ?? null,
+                landmarkRelation: (payload.landmarkRelation as string | null | undefined) ?? null,
+                side: (payload.side as string | null | undefined) ?? null,
+                otherFeatures: Array.isArray(payload.otherFeatures)
+                  ? (payload.otherFeatures as string[])
+                  : [],
+                unverified: entranceObs.reliabilityState === 'UNVERIFIED',
+              }
+            : null,
         }),
         triggerStartM: liveMemory.finalApproachStartM,
         expiresAtProgressM: route.totalLengthM + 25,
@@ -507,37 +853,99 @@ export async function evaluateNavigationTick(
     });
   }
 
-  // 6. Threshold crossing + Large GPS Jump Stale Suppression + Deduplication
+  // 6. On explicit seek or backward movement: reconcile cue state selectively so cues at/ahead of
+  // the new position are re-eligible without replaying skipped cues behind the rider.
+  if (reconciledSeek) {
+    const keysToReset = new Set(
+      candidates
+        .filter((c) => activeProgressM <= c.expiresAtProgressM)
+        .map((c) => c.cueKey)
+    );
+    for (const k of Array.from(keysToReset)) {
+      keysToReset.add(`immediate:${k}`);
+    }
+    const keyArr = Array.from(keysToReset);
+
+    if (keyArr.length > 0 || activeProgressM < 20) {
+      await client.query(
+        `DELETE FROM session_announced_cues
+         WHERE order_id = $1
+           AND (cue_key = ANY($2::text[]) OR cue_key LIKE 'straight:after_turn:%')
+           AND outcome <> 'SUPPRESSED_CONFLICT'`,
+        [order.id, keyArr]
+      );
+      for (const [k, out] of Array.from(cueStateMap.entries())) {
+        if (out !== 'SUPPRESSED_CONFLICT' && (keysToReset.has(k) || k.startsWith('straight:after_turn:'))) {
+          cueStateMap.delete(k);
+          activeInflightCues.delete(k);
+        }
+      }
+    }
+  }
+
+  // 7. Threshold crossing + Large GPS Jump Stale Suppression + Deduplication
   const eligibleCues: OrchestratedCue[] = [];
   const suppressedStaleCueKeys: string[] = [];
 
   for (const cue of candidates) {
     const existingOutcome = cueStateMap.get(cue.cueKey);
-    if (existingOutcome && TERMINAL_OUTCOMES.has(existingOutcome)) {
+    if ((existingOutcome && TERMINAL_OUTCOMES.has(existingOutcome)) || activeInflightCues.has(cue.cueKey)) {
       continue;
     }
 
-    if (proj.progressM > cue.expiresAtProgressM) {
-      // Rider jumped clean past this cue's active window -> suppress stale cue permanently
+    if (activeProgressM > cue.expiresAtProgressM) {
+      // Rider moved past this cue's active window -> suppress stale cue without speaking passed maneuvers
       await client.query(
         `INSERT INTO session_announced_cues (order_id, cue_key, outcome, progress_m, spoken_text, language_used, cue_source)
          VALUES ($1, $2, 'SKIPPED_STALE', $3, $4, $5, $6)
-         ON CONFLICT (order_id, cue_key) DO UPDATE SET outcome = 'SKIPPED_STALE', updated_at = now()`,
-        [order.id, cue.cueKey, proj.progressM, cue.spokenText, lang, cue.source]
+         ON CONFLICT (order_id, cue_key) DO UPDATE SET outcome = 'SKIPPED_STALE', progress_m = EXCLUDED.progress_m, updated_at = now()`,
+        [order.id, cue.cueKey, activeProgressM, cue.spokenText, lang, cue.source]
       );
       suppressedStaleCueKeys.push(cue.cueKey);
       continue;
     }
 
-    if (proj.progressM >= cue.triggerStartM && proj.progressM <= cue.expiresAtProgressM) {
+    if (activeProgressM >= cue.triggerStartM && activeProgressM <= cue.expiresAtProgressM) {
       await client.query(
         `INSERT INTO session_announced_cues (order_id, cue_key, outcome, progress_m, spoken_text, language_used, cue_source)
          VALUES ($1, $2, 'ELIGIBLE', $3, $4, $5, $6)
          ON CONFLICT (order_id, cue_key) DO NOTHING`,
-        [order.id, cue.cueKey, proj.progressM, cue.spokenText, lang, cue.source]
+        [order.id, cue.cueKey, activeProgressM, cue.spokenText, lang, cue.source]
       );
       eligibleCues.push(cue);
     }
+  }
+
+  // On explicit seek / resume where no higher-priority guidance is currently eligible on this stretch,
+  // provide concise straight-road / current-road confirmation so manual seeks always feel responsive.
+  const hasActionableCue = eligibleCues.some((c) => c.priority >= 45);
+  if (
+    !hasActionableCue &&
+    order.status === 'STOP_ACTIVATED' &&
+    straightStretch &&
+    (reconciledSeek || input.interactionReason === 'RESUME')
+  ) {
+    const seekCueKey = `straight:seek:${order.id}:${effectiveEpoch}:${Math.round(activeProgressM)}`;
+    const text = renderMultilingualGuidance({
+      kind: 'CONTINUE_STRAIGHT',
+      lang,
+      roadName: straightStretch.roadName,
+      distanceM: Math.max(15, straightStretch.remainingStraightM),
+    });
+    eligibleCues.push({
+      cueKey: seekCueKey,
+      orderId: order.id,
+      priority: 45,
+      category: 'CONTINUE_STRAIGHT',
+      source: 'BASELINE_ROUTING',
+      provenance: ['BASELINE_ROUTING'],
+      language: lang,
+      spokenText: text,
+      triggerStartM: Math.max(0, activeProgressM - 5),
+      expiresAtProgressM: Math.min(route.totalLengthM + 10, activeProgressM + 35),
+      ttlMs: 10000,
+      roadName: straightStretch.roadName,
+    });
   }
 
   eligibleCues.sort((a, b) => b.priority - a.priority || a.expiresAtProgressM - b.expiresAtProgressM);
@@ -548,12 +956,13 @@ export async function evaluateNavigationTick(
     orderStatus: order.status,
     safetyState,
     navState: 'ON_ROUTE',
-    routeProgressM: proj.progressM,
+    routeProgressM: activeProgressM,
     distanceToRouteM: proj.distanceToRouteM,
     jitterToleranceM,
     activeSegmentId: proj.activeStep?.segmentId ?? null,
     inFinalApproach: liveMemory.inFinalApproach,
-    contextEpoch: currentEpoch,
+    contextEpoch: effectiveEpoch,
+    reconciledSeek,
     eligibleCues,
     suppressedStaleCueKeys,
     suppressedConflictCueKeys,
@@ -597,7 +1006,15 @@ export async function acknowledgeCuePlaybackLifecycle(
     `INSERT INTO session_announced_cues (order_id, cue_key, outcome, progress_m, failure_reason, updated_at)
      VALUES ($1, $2, $3, $4, $5, now())
      ON CONFLICT (order_id, cue_key)
-     DO UPDATE SET outcome = EXCLUDED.outcome,
+     DO UPDATE SET outcome = CASE
+                     WHEN EXCLUDED.outcome IN ('QUEUED', 'PLAYING')
+                      AND session_announced_cues.outcome IN (
+                        'SPOKEN', 'SKIPPED_STALE', 'SUPPRESSED_CONFLICT',
+                        'CANCELLED', 'FAILED', 'BLOCKED_AUTOPLAY', 'TEXT_ONLY', 'EXPIRED'
+                      )
+                     THEN session_announced_cues.outcome
+                     ELSE EXCLUDED.outcome
+                   END,
                    progress_m = EXCLUDED.progress_m,
                    failure_reason = COALESCE(EXCLUDED.failure_reason, session_announced_cues.failure_reason),
                    updated_at = now()`,

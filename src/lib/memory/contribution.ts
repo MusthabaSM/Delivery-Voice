@@ -55,8 +55,14 @@ export interface StructuredDestinationObservationInput {
   entranceLng?: number;
   houseColour?: string | null;
   gateColour?: string | null;
-  side?: 'LEFT' | 'RIGHT' | 'OPPOSITE' | 'CENTER' | null;
+  buildingType?: string | null;
+  floorsCount?: number | null;
+  nearbyLandmark?: string | null;
+  landmarkRelation?: string | null;
+  side?: 'LEFT' | 'RIGHT' | 'OPPOSITE' | 'CENTER' | 'FRONT' | 'BACK' | 'ADJACENT_STREET' | null;
   floorHint?: string | null;
+  otherFeatures?: string[];
+  originalObservation?: string | null;
   accessNote: string;
 }
 
@@ -501,40 +507,93 @@ export async function contributeSharedMemory(
   const contributionId = vcRes.rows[0].id;
   let landmarkId: string | null = null;
 
+  let anyKnowledgeDeduplicated = false;
+
   if (input.landmark) {
     const isRemote = input.landmark.spatialBinding === 'REMOTE_UNBOUND';
     const anchorLat = isRemote ? null : (input.landmark.anchorLat ?? input.captureSnapshot.lat);
     const anchorLng = isRemote ? null : (input.landmark.anchorLng ?? input.captureSnapshot.lng);
+    const normalizedName = input.landmark.canonicalName.trim().toLowerCase();
 
-    const lmRes = await client.query<{ id: string }>(
-      `INSERT INTO landmarks (
-         source_contribution_id, canonical_name, normalized_name,
-         landmark_category, landmark_anchor, status
-       )
-       VALUES (
-         $1, $2, $3, $4,
-         CASE WHEN $5::double precision IS NOT NULL AND $6::double precision IS NOT NULL
-              THEN ST_SetSRID(ST_MakePoint($5, $6), 4326)::geography
-              ELSE NULL END,
-         $7
-       )
-       RETURNING id`,
-      [
-        contributionId,
-        input.landmark.canonicalName.trim(),
-        input.landmark.canonicalName.trim().toLowerCase(),
-        input.landmark.category,
-        anchorLng,
-        anchorLat,
-        isRemote ? 'UNRESOLVED_LOCATION' : 'UNVERIFIED',
-      ]
+    const existingLmRes = await client.query<{ id: string }>(
+      `SELECT l.id
+       FROM landmarks l
+       JOIN voice_contributions vc ON vc.id = l.source_contribution_id
+       WHERE vc.contributor_partner_id = $1
+         AND l.normalized_name = $2
+         AND l.status <> 'OUTDATED'
+         AND (
+           ($3::boolean AND l.landmark_anchor IS NULL)
+           OR (
+             NOT $3::boolean
+             AND l.landmark_anchor IS NOT NULL
+             AND $4::double precision IS NOT NULL
+             AND $5::double precision IS NOT NULL
+             AND ST_DWithin(
+               l.landmark_anchor,
+               ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography,
+               60
+             )
+           )
+         )
+       ORDER BY l.created_at ASC
+       LIMIT 1`,
+      [input.partnerId, normalizedName, isRemote, anchorLng, anchorLat]
     );
-    landmarkId = lmRes.rows[0].id;
+
+    if ((existingLmRes.rowCount ?? 0) > 0) {
+      landmarkId = existingLmRes.rows[0].id;
+      anyKnowledgeDeduplicated = true;
+    } else {
+      const lmRes = await client.query<{ id: string }>(
+        `INSERT INTO landmarks (
+           source_contribution_id, canonical_name, normalized_name,
+           landmark_category, landmark_anchor, status
+         )
+         VALUES (
+           $1, $2, $3, $4,
+           CASE WHEN $5::double precision IS NOT NULL AND $6::double precision IS NOT NULL
+                THEN ST_SetSRID(ST_MakePoint($5, $6), 4326)::geography
+                ELSE NULL END,
+           $7
+         )
+         RETURNING id`,
+        [
+          contributionId,
+          input.landmark.canonicalName.trim(),
+          normalizedName,
+          input.landmark.category,
+          anchorLng,
+          anchorLat,
+          isRemote ? 'UNRESOLVED_LOCATION' : 'UNVERIFIED',
+        ]
+      );
+      landmarkId = lmRes.rows[0].id;
+    }
   }
 
   const instructionIds: string[] = [];
   for (let idx = 0; idx < validatedInstructions.length; idx += 1) {
     const item = validatedInstructions[idx];
+    const existingRiRes = await client.query<{ id: string }>(
+      `SELECT id
+       FROM route_instructions
+       WHERE contributor_partner_id = $1
+         AND incoming_segment_id = $2
+         AND action_type = $3
+         AND reliability_state <> 'OUTDATED'
+         AND COALESCE(landmark_id::text, '') = COALESCE($4::text, '')
+       ORDER BY created_at ASC
+       LIMIT 1`,
+      [input.partnerId, item.input.incomingSegmentId, item.input.actionType, landmarkId]
+    );
+
+    if ((existingRiRes.rowCount ?? 0) > 0) {
+      instructionIds.push(existingRiRes.rows[0].id);
+      anyKnowledgeDeduplicated = true;
+      continue;
+    }
+
     const riRes = await client.query<{ id: string }>(
       `INSERT INTO route_instructions (
          voice_contribution_id, landmark_id, contributor_partner_id, source_order_id,
@@ -589,10 +648,43 @@ export async function contributeSharedMemory(
   }
 
   const destinationObservationIds: string[] = [];
+  const normalizedTranscript = input.rawTranscript
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
   for (const d of destObservations) {
     const entLat = d.entranceLat ?? input.captureSnapshot.lat;
     const entLng = d.entranceLng ?? input.captureSnapshot.lng;
     const unitId = d.observationScope === 'ENTRANCE' ? null : order.resolved_unit_id;
+
+    const existingDoRes = await client.query<{ id: string }>(
+      `SELECT id
+       FROM destination_observations
+       WHERE contributor_partner_id = $1
+         AND physical_address_id = $2
+         AND observation_scope = $3
+         AND COALESCE(unit_id::text, '') = COALESCE($4::text, '')
+         AND reliability_state <> 'OUTDATED'
+         AND TRIM(regexp_replace(LOWER(TRIM(raw_transcript)), '[^a-z0-9]+', ' ', 'g')) = $5
+       ORDER BY created_at ASC
+       LIMIT 1`,
+      [
+        input.partnerId,
+        order.resolved_address_id,
+        d.observationScope,
+        unitId,
+        normalizedTranscript,
+      ]
+    );
+
+    if ((existingDoRes.rowCount ?? 0) > 0) {
+      destinationObservationIds.push(existingDoRes.rows[0].id);
+      anyKnowledgeDeduplicated = true;
+      continue;
+    }
 
     const doRes = await client.query<{ id: string }>(
       `INSERT INTO destination_observations (
@@ -619,8 +711,14 @@ export async function contributeSharedMemory(
         JSON.stringify({
           houseColour: d.houseColour ?? null,
           gateColour: d.gateColour ?? null,
+          buildingType: d.buildingType ?? null,
+          floorsCount: d.floorsCount ?? null,
+          nearbyLandmark: d.nearbyLandmark ?? null,
+          landmarkRelation: d.landmarkRelation ?? null,
           side: d.side ?? null,
           floorHint: d.floorHint ?? null,
+          otherFeatures: d.otherFeatures ?? [],
+          originalObservation: d.originalObservation ?? input.rawTranscript,
           accessNote: d.accessNote,
         }),
         input.rawTranscript,
@@ -662,10 +760,177 @@ export async function contributeSharedMemory(
   }
 
   return {
-    deduplicated: false,
+    deduplicated: anyKnowledgeDeduplicated,
     contributionId,
     landmarkId,
     instructionIds,
     destinationObservationIds,
+  };
+}
+
+export interface UndoContributionResult {
+  undone: boolean;
+  contributionId: string | null;
+  removedLandmarks: number;
+  removedInstructions: number;
+  removedDestinationObservations: number;
+  message: string;
+}
+
+/**
+ * Surgically rolls back a partner's latest (or specified) voice contribution without
+ * deleting unrelated landmarks, instructions, or observations from other contributions.
+ */
+export async function undoLastContribution(
+  client: PoolClient,
+  input: { partnerId: string; contributionId?: string | null; orderId?: string | null }
+): Promise<UndoContributionResult> {
+  const targetRes = await client.query<{ id: string; raw_transcript: string }>(
+    input.contributionId
+      ? `SELECT id, raw_transcript
+         FROM voice_contributions
+         WHERE id = $1 AND contributor_partner_id = $2
+         FOR UPDATE`
+      : `SELECT id, raw_transcript
+         FROM voice_contributions
+         WHERE contributor_partner_id = $1
+           AND ($2::uuid IS NULL OR source_order_id = $2::uuid)
+         ORDER BY created_at DESC
+         LIMIT 1
+         FOR UPDATE`,
+    input.contributionId
+      ? [input.contributionId, input.partnerId]
+      : [input.partnerId, input.orderId ?? null]
+  );
+
+  if ((targetRes.rowCount ?? 0) === 0) {
+    return {
+      undone: false,
+      contributionId: null,
+      removedLandmarks: 0,
+      removedInstructions: 0,
+      removedDestinationObservations: 0,
+      message: 'No recent contribution found to undo.',
+    };
+  }
+
+  const contributionId = targetRes.rows[0].id;
+
+  await client.query(
+    `UPDATE voice_capture_sessions
+     SET committed_contribution_id = NULL
+     WHERE committed_contribution_id = $1`,
+    [contributionId]
+  );
+
+  const deletedDest = await client.query<{ physical_address_id: string; unit_id: string | null }>(
+    `DELETE FROM destination_observations
+     WHERE voice_contribution_id = $1
+     RETURNING physical_address_id, unit_id`,
+    [contributionId]
+  );
+
+  const deletedInstr = await client.query<{ id: string }>(
+    `DELETE FROM route_instructions
+     WHERE voice_contribution_id = $1
+     RETURNING id`,
+    [contributionId]
+  );
+
+  // Only delete landmarks solely created by this contribution and not referenced by other route instructions
+  const deletedLm = await client.query<{ id: string }>(
+    `DELETE FROM landmarks l
+     WHERE l.source_contribution_id = $1
+       AND NOT EXISTS (
+         SELECT 1 FROM route_instructions ri WHERE ri.landmark_id = l.id
+       )
+     RETURNING l.id`,
+    [contributionId]
+  );
+
+  await client.query(
+    `UPDATE landmarks
+     SET source_contribution_id = NULL
+     WHERE source_contribution_id = $1`,
+    [contributionId]
+  );
+
+  await client.query(`DELETE FROM voice_contributions WHERE id = $1`, [contributionId]);
+
+  const touchedAddrIds = Array.from(
+    new Set(deletedDest.rows.map((r) => r.physical_address_id).filter(Boolean))
+  );
+  for (const addrId of touchedAddrIds) {
+    const remaining = await client.query<{
+      access_note: string | null;
+      lng: number | null;
+      lat: number | null;
+    }>(
+      `SELECT
+         semantic_payload->>'accessNote' AS access_note,
+         ST_X(observed_entrance_geog::geometry) AS lng,
+         ST_Y(observed_entrance_geog::geometry) AS lat
+       FROM destination_observations
+       WHERE physical_address_id = $1
+         AND observation_scope = 'ENTRANCE'
+         AND reliability_state <> 'OUTDATED'
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [addrId]
+    );
+    if ((remaining.rowCount ?? 0) === 0) {
+      await client.query(
+        `UPDATE physical_addresses
+         SET building_entrance_geog = NULL,
+             building_entrance_desc = NULL,
+             entrance_confidence = 'UNVERIFIED',
+             updated_at = now()
+         WHERE id = $1`,
+        [addrId]
+      );
+    } else {
+      const rem = remaining.rows[0];
+      await client.query(
+        `UPDATE physical_addresses
+         SET building_entrance_desc = COALESCE($2, building_entrance_desc),
+             building_entrance_geog = CASE
+               WHEN $3::double precision IS NOT NULL AND $4::double precision IS NOT NULL
+                 THEN ST_SetSRID(ST_MakePoint($3, $4), 4326)::geography
+               ELSE building_entrance_geog
+             END,
+             updated_at = now()
+         WHERE id = $1`,
+        [addrId, rem.access_note, rem.lng, rem.lat]
+      );
+    }
+  }
+
+  const touchedUnitIds = Array.from(
+    new Set(deletedDest.rows.map((r) => r.unit_id).filter((u): u is string => Boolean(u)))
+  );
+  for (const unitId of touchedUnitIds) {
+    const remainingUnit = await client.query<{ access_note: string | null }>(
+      `SELECT semantic_payload->>'accessNote' AS access_note
+       FROM destination_observations
+       WHERE unit_id = $1
+         AND observation_scope = 'UNIT'
+         AND reliability_state <> 'OUTDATED'
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [unitId]
+    );
+    await client.query(
+      `UPDATE address_units SET unit_notes = $2 WHERE id = $1`,
+      [unitId, remainingUnit.rows[0]?.access_note ?? null]
+    );
+  }
+
+  return {
+    undone: true,
+    contributionId,
+    removedLandmarks: deletedLm.rowCount ?? 0,
+    removedInstructions: deletedInstr.rowCount ?? 0,
+    removedDestinationObservations: deletedDest.rowCount ?? 0,
+    message: 'Undid last saved contribution without affecting unrelated knowledge.',
   };
 }

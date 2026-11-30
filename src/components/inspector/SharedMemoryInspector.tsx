@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   AlertTriangle,
@@ -166,13 +166,22 @@ function humanAction(a: string): string {
   return map[a] ?? a;
 }
 
-export function SharedMemoryInspector({
+export interface RecentPersistedIds {
+  contributionId?: string | null;
+  landmarkId?: string | null;
+  instructionIds?: string[];
+  destinationObservationIds?: string[];
+}
+
+export const SharedMemoryInspector = memo(function SharedMemoryInspector({
   data,
   activePartnerId,
+  recentPersistedIds = null,
   onValidateMemory,
 }: {
   data: MemoryInspectData | null;
   activePartnerId: string;
+  recentPersistedIds?: RecentPersistedIds | null;
   onValidateMemory?: (
     targetType: 'LANDMARK' | 'ROUTE_INSTRUCTION' | 'DESTINATION_OBSERVATION',
     targetId: string,
@@ -202,6 +211,31 @@ export function SharedMemoryInspector({
     () => new Map((data?.retrievalAudit?.destinationAudit ?? []).map((a) => [a.observationId, a])),
     [data]
   );
+
+  // Detect authentic cross-rider reuse on the current active stop (called unconditionally before early return)
+  const reusedContributors = useMemo(() => {
+    if (!data?.retrievalAudit) return [];
+    const includedIds = new Set([
+      ...data.retrievalAudit.routeAudit.filter((r) => r.status === 'INCLUDED').map((r) => r.instructionId),
+    ]);
+    const includedDestIds = new Set(
+      data.retrievalAudit.destinationAudit.filter((d) => d.status === 'INCLUDED').map((d) => d.observationId)
+    );
+    const names = new Set<string>();
+    for (const ri of data.routeInstructions) {
+      if (includedIds.has(ri.id) && ri.contributor_partner_id && ri.contributor_partner_id !== activePartnerId) {
+        const match = (data.voiceContributions ?? []).find((vc) => vc.contributor_partner_id === ri.contributor_partner_id);
+        names.add(match?.contributor_name ?? ri.contributor_partner_id);
+      }
+    }
+    for (const d of data.destinationObservations) {
+      if (includedDestIds.has(d.id) && d.contributor_partner_id && d.contributor_partner_id !== activePartnerId) {
+        const match = (data.voiceContributions ?? []).find((vc) => vc.contributor_partner_id === d.contributor_partner_id);
+        names.add(match?.contributor_name ?? d.contributor_partner_id);
+      }
+    }
+    return Array.from(names);
+  }, [data, activePartnerId]);
 
   if (!data) {
     return (
@@ -239,56 +273,51 @@ export function SharedMemoryInspector({
 
   return (
     <div className="space-y-3">
-      {/* Header stats + search */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 font-semibold text-dv-text-secondary">
-            <Database className="h-3 w-3 text-dv-teal" />
-            {data.voiceContributions?.length ?? 0} contributions
-          </span>
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-dv-text-secondary">
-            {data.landmarks.length} landmarks
-          </span>
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-dv-text-secondary">
-            {data.routeInstructions.length} cues
-          </span>
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-dv-text-secondary">
-            {data.destinationObservations.length} observations
+      {/* Cross-Rider Shared Intelligence Notice */}
+      {reusedContributors.length > 0 && (
+        <div className="flex items-center gap-2 rounded-xl border border-teal-200 bg-teal-50/70 px-3 py-2 text-xs text-dv-text">
+          <span className="h-2 w-2 shrink-0 rounded-full bg-dv-teal" />
+          <span>
+            Reusing geographical knowledge contributed by{' '}
+            <strong className="text-dv-teal">{reusedContributors.join(', ')}</strong> on this stop.
           </span>
         </div>
+      )}
+
+      {/* Filter & category bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-dv-border pb-2.5">
+        <div className="flex flex-wrap gap-1 text-xs">
+          {([
+            ['all', 'All'],
+            ['audit', 'Retrieval Audit'],
+            ['contributions', `Transcripts (${contributions.length})`],
+            ['route', `Landmarks & Routes (${landmarks.length + instructions.length})`],
+            ['destination', `Destination (${destObs.length})`],
+          ] as Array<[InspectorTab, string]>).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setTab(k)}
+              className={`rounded-lg px-2.5 py-1.5 font-semibold transition-colors ${
+                tab === k
+                  ? 'bg-dv-primary text-white'
+                  : 'text-dv-text-secondary hover:bg-slate-100 hover:text-dv-text'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
         <div className="flex items-center gap-1.5">
           <Filter className="h-3.5 w-3.5 text-slate-400" />
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search…"
-            className="rounded-lg border border-dv-border bg-dv-surface px-2.5 py-1.5 text-xs text-dv-text w-40 focus:outline-none focus:border-dv-primary"
+            placeholder="Filter notes…"
+            className="h-8 w-36 rounded-lg border border-dv-border bg-dv-surface px-2.5 text-xs text-dv-text focus:border-dv-primary focus:outline-none sm:w-44"
           />
         </div>
-      </div>
-
-      {/* Category tabs */}
-      <div className="flex flex-wrap gap-1 border-b border-dv-border pb-2 text-xs">
-        {([
-          ['all', 'All'],
-          ['audit', 'Retrieval Audit'],
-          ['contributions', `Transcripts (${contributions.length})`],
-          ['route', `Landmarks & Routes (${landmarks.length + instructions.length})`],
-          ['destination', `Destination (${destObs.length})`],
-        ] as Array<[InspectorTab, string]>).map(([k, label]) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => setTab(k)}
-            className={`rounded-lg px-2.5 py-1.5 font-medium transition-colors ${
-              tab === k
-                ? 'bg-dv-primary text-white'
-                : 'text-dv-text-secondary hover:bg-slate-100'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
       </div>
 
       {/* Empty state */}
@@ -419,163 +448,238 @@ export function SharedMemoryInspector({
         </div>
       )}
 
-      {/* Landmarks & Route Instructions */}
+      {/* Landmarks & Route Instructions — connected geographical nodes */}
       {(tab === 'all' || tab === 'route') && (landmarks.length > 0 || instructions.length > 0) && (
         <div className="space-y-2">
-          <h4 className="text-xs font-bold text-dv-text">Landmarks & Route Instructions</h4>
-          {landmarks.map((l) => {
-            const badge = reliabilityBadge(l.status, l.verification_count);
-            return (
-              <div key={l.id} className="rounded-lg border border-dv-border bg-dv-surface p-3 text-xs space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <MapPin className="h-3.5 w-3.5 text-dv-teal" />
-                    <span className="font-bold text-dv-text">{l.canonical_name}</span>
-                    <span className="text-dv-text-secondary">{humanCategory(l.landmark_category)}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
-                      {badge.label} ({l.verification_count}× verified)
-                    </span>
-                    {onValidateMemory && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void onValidateMemory('LANDMARK', l.id, 'CONFIRM')}
-                          className="rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] font-medium text-emerald-800 hover:bg-emerald-50 transition-colors"
-                        >
-                          ✓ Confirm
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onValidateMemory('LANDMARK', l.id, 'CONFLICT')}
-                          className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-[10px] font-medium text-rose-800 hover:bg-rose-50 transition-colors"
-                        >
-                          ✗ Conflict
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-                {l.anchor_lat === null && (
-                  <p className="text-[11px] text-amber-700">
-                    Unresolved location: {l.unresolved_reason ?? 'Needs clearer GPS fix'}
-                  </p>
-                )}
-                <details className="text-[11px] text-dv-text-secondary">
-                  <summary className="cursor-pointer hover:text-dv-text">Coordinates & technical metadata</summary>
-                  <div className="mt-1 font-mono text-[10px]">
-                    {l.anchor_lat !== null && l.anchor_lng !== null
-                      ? `Anchor: ${l.anchor_lat.toFixed(6)}, ${l.anchor_lng.toFixed(6)}`
-                      : `Unresolved (${l.unresolved_reason ?? 'No GPS anchor'})`}
-                  </div>
-                </details>
-              </div>
-            );
-          })}
-
-          {instructions.map((ri) => {
-            const audit = routeAuditMap.get(ri.id);
-            const badge = reliabilityBadge(
-              ri.proximal_binding === 'REMOTE_UNBOUND' ? 'REMOTE_UNBOUND' : ri.reliability_state
-            );
-            return (
-              <div key={ri.id} className="rounded-lg border border-dv-border bg-dv-surface p-3 text-xs space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <GitBranch className="h-3.5 w-3.5 text-dv-primary" />
-                    <span className="font-bold text-dv-text">{humanAction(ri.action_type)}</span>
-                    {ri.landmark_name && <span className="text-dv-teal">at {ri.landmark_name}</span>}
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
-                      {badge.label}
-                    </span>
-                    {audit && (
-                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                        audit.status === 'INCLUDED'
-                          ? 'bg-emerald-50 text-emerald-800'
-                          : 'bg-slate-100 text-slate-500'
-                      }`}>
-                        {audit.status === 'INCLUDED' ? 'Retrieved' : 'Excluded'}
+          <h4 className="flex items-center gap-1.5 text-xs font-bold text-dv-text">
+            <span className="h-2 w-2 rounded-full bg-dv-teal" />
+            Connected Landmarks &amp; Route Cues
+          </h4>
+          <div className="ml-1 border-l-2 border-teal-200/80 pl-3.5 space-y-2.5">
+            {landmarks.map((l) => {
+              const badge = reliabilityBadge(l.status, l.verification_count);
+              const isNewlyAdded = recentPersistedIds?.landmarkId === l.id;
+              return (
+                <div
+                  key={l.id}
+                  className={`relative rounded-xl border p-3 text-xs space-y-1.5 transition-colors ${
+                    isNewlyAdded
+                      ? 'dv-knowledge-arrive border-dv-teal bg-teal-50/40 ring-1 ring-dv-teal/30'
+                      : 'border-dv-border bg-dv-surface'
+                  }`}
+                >
+                  <span
+                    className={`absolute -left-[21px] top-4 h-2.5 w-2.5 rounded-full border-2 border-white ${
+                      isNewlyAdded ? 'bg-dv-teal' : l.verification_count >= 2 ? 'bg-emerald-600' : 'bg-slate-400'
+                    }`}
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <MapPin className="h-3.5 w-3.5 text-dv-teal" />
+                      <span className="font-bold text-dv-text">{l.canonical_name}</span>
+                      <span className="text-dv-text-secondary">{humanCategory(l.landmark_category)}</span>
+                      {isNewlyAdded && (
+                        <span className="rounded-full bg-dv-teal px-2 py-0.5 text-[10px] font-bold text-white">
+                          New
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+                        {l.verification_count >= 2
+                          ? `${badge.label} (${l.verification_count}×)`
+                          : 'Unconfirmed · 1 rider'}
                       </span>
-                    )}
+                      {onValidateMemory && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void onValidateMemory('LANDMARK', l.id, 'CONFIRM')}
+                            className="rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] font-medium text-emerald-800 hover:bg-emerald-50 transition-colors"
+                          >
+                            ✓ Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onValidateMemory('LANDMARK', l.id, 'CONFLICT')}
+                            className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-[10px] font-medium text-rose-800 hover:bg-rose-50 transition-colors"
+                          >
+                            ✗ Conflict
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
+                  {l.anchor_lat === null && (
+                    <p className="text-[11px] text-amber-700">
+                      Unresolved location: {l.unresolved_reason ?? 'Needs clearer GPS fix'}
+                    </p>
+                  )}
+                  <details className="text-[11px] text-dv-text-secondary">
+                    <summary className="cursor-pointer hover:text-dv-text">Coordinates &amp; technical metadata</summary>
+                    <div className="mt-1 font-mono text-[10px]">
+                      {l.anchor_lat !== null && l.anchor_lng !== null
+                        ? `Anchor: ${l.anchor_lat.toFixed(6)}, ${l.anchor_lng.toFixed(6)}`
+                        : `Unresolved (${l.unresolved_reason ?? 'No GPS anchor'})`}
+                    </div>
+                  </details>
                 </div>
-                {audit && <div className="text-[11px] text-dv-text-secondary">{audit.explanation}</div>}
-                <details className="text-[11px] text-dv-text-secondary">
-                  <summary className="cursor-pointer hover:text-dv-text">Segment binding details</summary>
-                  <div className="mt-1 font-mono text-[10px]">
-                    {ri.incoming_segment_id} → {ri.outgoing_segment_id ?? 'pass-through'} ({ri.traversal_direction}, {Math.round(ri.travel_bearing_deg)}°)
+              );
+            })}
+
+            {instructions.map((ri) => {
+              const audit = routeAuditMap.get(ri.id);
+              const badge = reliabilityBadge(
+                ri.proximal_binding === 'REMOTE_UNBOUND' ? 'REMOTE_UNBOUND' : ri.reliability_state
+              );
+              const isNewInstr = recentPersistedIds?.instructionIds?.includes(ri.id);
+              const isReused = audit?.status === 'INCLUDED' && ri.contributor_partner_id !== activePartnerId;
+              return (
+                <div
+                  key={ri.id}
+                  className={`relative rounded-xl border p-3 text-xs space-y-1.5 transition-colors ${
+                    isNewInstr
+                      ? 'dv-knowledge-arrive border-dv-primary bg-blue-50/35'
+                      : 'border-dv-border bg-dv-surface'
+                  }`}
+                >
+                  <span
+                    className={`absolute -left-[21px] top-4 h-2.5 w-2.5 rounded-full border-2 border-white ${
+                      audit?.status === 'INCLUDED' ? 'bg-dv-primary' : 'bg-slate-300'
+                    }`}
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <GitBranch className="h-3.5 w-3.5 text-dv-primary" />
+                      <span className="font-bold text-dv-text">{humanAction(ri.action_type)}</span>
+                      {ri.landmark_name && <span className="text-dv-teal">at {ri.landmark_name}</span>}
+                      {isReused && (
+                        <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-semibold text-dv-teal">
+                          Reused
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+                        {badge.label}
+                      </span>
+                      {audit && (
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          audit.status === 'INCLUDED'
+                            ? 'bg-emerald-50 text-emerald-800'
+                            : 'bg-slate-100 text-slate-500'
+                        }`}>
+                          {audit.status === 'INCLUDED' ? 'Active on Route' : 'Excluded'}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </details>
-              </div>
-            );
-          })}
+                  {audit && <div className="text-[11px] text-dv-text-secondary">{audit.explanation}</div>}
+                  <details className="text-[11px] text-dv-text-secondary">
+                    <summary className="cursor-pointer hover:text-dv-text">Segment binding details</summary>
+                    <div className="mt-1 font-mono text-[10px]">
+                      {ri.incoming_segment_id} → {ri.outgoing_segment_id ?? 'pass-through'} ({ri.traversal_direction}, {Math.round(ri.travel_bearing_deg)}°)
+                    </div>
+                  </details>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
       {/* Destination Observations */}
       {(tab === 'all' || tab === 'destination') && destObs.length > 0 && (
         <div className="space-y-2">
-          <h4 className="text-xs font-bold text-dv-text">Destination Observations</h4>
-          {destObs.map((d) => {
-            const badge = reliabilityBadge(d.reliability_state);
-            const audit = destAuditMap.get(d.id);
-            return (
-              <div key={d.id} className="rounded-lg border border-dv-border bg-dv-surface p-3 text-xs space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-dv-text">{humanObservationScope(d.observation_scope)}</span>
-                  <div className="flex items-center gap-1">
-                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
-                      {badge.label}
-                    </span>
-                    {onValidateMemory && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void onValidateMemory('DESTINATION_OBSERVATION', d.id, 'CONFIRM')}
-                          className="rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] font-medium text-emerald-800 hover:bg-emerald-50 transition-colors"
-                        >
-                          ✓ Confirm
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onValidateMemory('DESTINATION_OBSERVATION', d.id, 'CONFLICT')}
-                          className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-[10px] font-medium text-rose-800 hover:bg-rose-50 transition-colors"
-                        >
-                          ✗ Conflict
-                        </button>
-                      </>
-                    )}
+          <h4 className="flex items-center gap-1.5 text-xs font-bold text-dv-text">
+            <span className="h-2 w-2 rounded-full bg-dv-primary" />
+            Destination &amp; Entrance Knowledge
+          </h4>
+          <div className="ml-1 border-l-2 border-blue-200/80 pl-3.5 space-y-2.5">
+            {destObs.map((d) => {
+              const badge = reliabilityBadge(d.reliability_state);
+              const audit = destAuditMap.get(d.id);
+              const isNewObs = recentPersistedIds?.destinationObservationIds?.includes(d.id);
+              const isReusedObs = audit?.status === 'INCLUDED' && d.contributor_partner_id !== activePartnerId;
+              return (
+                <div
+                  key={d.id}
+                  className={`relative rounded-xl border p-3 text-xs space-y-1.5 transition-colors ${
+                    isNewObs
+                      ? 'dv-knowledge-arrive border-dv-teal bg-teal-50/40 ring-1 ring-dv-teal/30'
+                      : 'border-dv-border bg-dv-surface'
+                  }`}
+                >
+                  <span
+                    className={`absolute -left-[21px] top-4 h-2.5 w-2.5 rounded-full border-2 border-white ${
+                      isNewObs ? 'bg-dv-teal' : audit?.status === 'INCLUDED' ? 'bg-dv-primary' : 'bg-slate-300'
+                    }`}
+                  />
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-dv-text">{humanObservationScope(d.observation_scope)}</span>
+                      {isNewObs && (
+                        <span className="rounded-full bg-dv-teal px-2 py-0.5 text-[10px] font-bold text-white">
+                          New
+                        </span>
+                      )}
+                      {isReusedObs && (
+                        <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-semibold text-dv-teal">
+                          Reused
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+                        {badge.label}
+                      </span>
+                      {onValidateMemory && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void onValidateMemory('DESTINATION_OBSERVATION', d.id, 'CONFIRM')}
+                            className="rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[10px] font-medium text-emerald-800 hover:bg-emerald-50 transition-colors"
+                          >
+                            ✓ Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void onValidateMemory('DESTINATION_OBSERVATION', d.id, 'CONFLICT')}
+                            className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-[10px] font-medium text-rose-800 hover:bg-rose-50 transition-colors"
+                          >
+                            ✗ Conflict
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
+                  <p className="text-dv-text">
+                    {String(d.semantic_payload?.accessNote ?? d.raw_transcript ?? '')}
+                  </p>
+                  {audit && (
+                    <div className="flex items-center gap-1 text-[11px] text-dv-text-secondary">
+                      {audit.status === 'INCLUDED' ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                      )}
+                      <span>{audit.explanation}</span>
+                    </div>
+                  )}
+                  <details className="text-[11px] text-dv-text-secondary">
+                    <summary className="cursor-pointer hover:text-dv-text">Coordinates &amp; extracted attributes</summary>
+                    <div className="mt-1 flex flex-wrap gap-2 font-mono text-[10px]">
+                      {d.semantic_payload?.houseColour ? <span>house: {String(d.semantic_payload.houseColour)}</span> : null}
+                      {d.semantic_payload?.gateColour ? <span>gate: {String(d.semantic_payload.gateColour)}</span> : null}
+                      {d.lat !== null && d.lng !== null && <span>@ {d.lat.toFixed(6)}, {d.lng.toFixed(6)}</span>}
+                    </div>
+                  </details>
                 </div>
-                <p className="text-dv-text">
-                  {String(d.semantic_payload?.accessNote ?? d.raw_transcript ?? '')}
-                </p>
-                {audit && (
-                  <div className="flex items-center gap-1 text-[11px] text-dv-text-secondary">
-                    {audit.status === 'INCLUDED' ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                    ) : (
-                      <AlertTriangle className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                    )}
-                    <span>{audit.explanation}</span>
-                  </div>
-                )}
-                <details className="text-[11px] text-dv-text-secondary">
-                  <summary className="cursor-pointer hover:text-dv-text">Coordinates & extracted attributes</summary>
-                  <div className="mt-1 flex flex-wrap gap-2 font-mono text-[10px]">
-                    {d.semantic_payload?.houseColour ? <span>house: {String(d.semantic_payload.houseColour)}</span> : null}
-                    {d.semantic_payload?.gateColour ? <span>gate: {String(d.semantic_payload.gateColour)}</span> : null}
-                    {d.lat !== null && d.lng !== null && <span>@ {d.lat.toFixed(6)}, {d.lng.toFixed(6)}</span>}
-                  </div>
-                </details>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       )}
     </div>
   );
-}
+});

@@ -197,7 +197,13 @@ export async function synthesizeEspeakWav(
         timeout: EXEC_TIMEOUT_MS,
         maxBuffer: 256 * 1024,
       }
-    );
+    ).catch((err: unknown) => {
+      const code = (err as { code?: string })?.code;
+      if (code === 'ENOENT') {
+        throw new EspeakInputError('eSpeak NG binary is unavailable in this environment.', 503);
+      }
+      throw err;
+    });
 
     const rawWav = await fs.readFile(outPath);
     return finalizeAndInspectWav(rawWav);

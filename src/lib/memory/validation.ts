@@ -26,9 +26,17 @@ export async function validateMemoryObservation(
     notes?: string | null;
     competingNote?: string | null;
   }
-): Promise<{ validationId: string; newState: string; competingObservationId: string | null }> {
-  // Verify target exists
+): Promise<{
+  validationId: string;
+  newState: string;
+  competingObservationId: string | null;
+  deduplicated?: boolean;
+  reason?: string;
+}> {
+  // Verify target exists and inspect contributor ownership + current verification state
   let existingRowCount = 0;
+  let contributorPartnerId: string | null = null;
+  let currentState = 'UNVERIFIED';
   let destinationRow:
     | {
         physical_address_id: string;
@@ -39,26 +47,54 @@ export async function validateMemoryObservation(
     | undefined;
 
   if (input.targetType === 'LANDMARK') {
-    const res = await client.query('SELECT id FROM landmarks WHERE id = $1 FOR UPDATE', [input.targetId]);
+    const res = await client.query<{
+      id: string;
+      current_state: string;
+      contributor_partner_id: string | null;
+    }>(
+      `SELECT l.id, l.status AS current_state, vc.contributor_partner_id
+       FROM landmarks l
+       JOIN voice_contributions vc ON vc.id = l.source_contribution_id
+       WHERE l.id = $1
+       FOR UPDATE OF l`,
+      [input.targetId]
+    );
     existingRowCount = res.rowCount ?? 0;
+    currentState = res.rows[0]?.current_state ?? 'UNVERIFIED';
+    contributorPartnerId = res.rows[0]?.contributor_partner_id ?? null;
   } else if (input.targetType === 'ROUTE_INSTRUCTION') {
-    const res = await client.query('SELECT id FROM route_instructions WHERE id = $1 FOR UPDATE', [
-      input.targetId,
-    ]);
+    const res = await client.query<{
+      id: string;
+      current_state: string;
+      contributor_partner_id: string | null;
+    }>(
+      `SELECT id, reliability_state AS current_state, contributor_partner_id
+       FROM route_instructions
+       WHERE id = $1
+       FOR UPDATE`,
+      [input.targetId]
+    );
     existingRowCount = res.rowCount ?? 0;
+    currentState = res.rows[0]?.current_state ?? 'UNVERIFIED';
+    contributorPartnerId = res.rows[0]?.contributor_partner_id ?? null;
   } else if (input.targetType === 'DESTINATION_OBSERVATION' || input.targetType === 'ENTRANCE') {
     const res = await client.query<{
       physical_address_id: string;
       unit_id: string | null;
       observation_scope: string;
       contributor_language: string;
+      current_state: string;
+      contributor_partner_id: string | null;
     }>(
-      `SELECT physical_address_id, unit_id, observation_scope, contributor_language
+      `SELECT physical_address_id, unit_id, observation_scope, contributor_language,
+              reliability_state AS current_state, contributor_partner_id
        FROM destination_observations WHERE id = $1 FOR UPDATE`,
       [input.targetId]
     );
     existingRowCount = res.rowCount ?? 0;
     destinationRow = res.rows[0];
+    currentState = res.rows[0]?.current_state ?? 'UNVERIFIED';
+    contributorPartnerId = res.rows[0]?.contributor_partner_id ?? null;
   }
 
   if (existingRowCount === 0) {
@@ -66,6 +102,45 @@ export async function validateMemoryObservation(
       `Target ${input.targetType} (${input.targetId}) not found.`,
       404
     );
+  }
+
+  // Prevent same-partner self-confirmation or repeat CONFIRM from inflating verification_count
+  // or promoting single-rider observations to independent CONFIRMED status during replays.
+  if (input.verdict === 'CONFIRM') {
+    if (contributorPartnerId && contributorPartnerId === input.validatorPartnerId) {
+      return {
+        validationId: 'self-confirmation-blocked',
+        newState: currentState,
+        competingObservationId: null,
+        deduplicated: true,
+        reason: 'Original contributor cannot independently confirm their own observation.',
+      };
+    }
+
+    const priorConfirmRes = await client.query<{ id: string }>(
+      `SELECT id
+       FROM memory_validations
+       WHERE target_id = $1
+         AND validator_partner_id = $2
+         AND verdict = 'CONFIRM'
+         AND (
+           target_type = $3
+           OR (target_type IN ('DESTINATION_OBSERVATION', 'ENTRANCE') AND $3 IN ('DESTINATION_OBSERVATION', 'ENTRANCE'))
+         )
+       ORDER BY created_at ASC
+       LIMIT 1`,
+      [input.targetId, input.validatorPartnerId, input.targetType]
+    );
+
+    if ((priorConfirmRes.rowCount ?? 0) > 0) {
+      return {
+        validationId: priorConfirmRes.rows[0].id,
+        newState: currentState,
+        competingObservationId: null,
+        deduplicated: true,
+        reason: 'Partner already confirmed this observation.',
+      };
+    }
   }
 
   // Append provenance validation event (never silently delete or overwrite original)

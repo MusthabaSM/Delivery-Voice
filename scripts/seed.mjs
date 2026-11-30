@@ -26,6 +26,7 @@ function resolveSslConfig(databaseUrl) {
 async function runSeed() {
   const baseline = JSON.parse(fs.readFileSync(BASELINE_PATH, 'utf8'));
   const connectionString =
+    process.env.DIRECT_DATABASE_URL ||
     process.env.DATABASE_URL ||
     'postgres://deliveryvoice:deliveryvoice@db:5432/deliveryvoice';
 
@@ -54,6 +55,18 @@ async function runSeed() {
          VALUES ('demo_sandbox', 'true'), ('demo_sandbox_db', $1), ('demo_geography', 'indiranagar_bengaluru_osm')
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
         [dbName]
+      );
+    } else if (
+      ssl &&
+      process.env.HOSTED_DEMO_PROVISION === 'true' &&
+      process.env.APP_ENV === 'demo'
+    ) {
+      // Narrowly scoped hosted demo metadata: never sets demo_sandbox=true on external TLS,
+      // keeping destructive full-DB reset forbidden while allowing non-destructive order replay.
+      await client.query(
+        `INSERT INTO app_metadata (key, value)
+         VALUES ('hosted_demo', 'true'), ('demo_geography', 'indiranagar_bengaluru_osm')
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`
       );
     }
 

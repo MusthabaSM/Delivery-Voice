@@ -76,9 +76,19 @@ export const BuildingEntranceObsSchema = z.object({
   confirmed: z.boolean(),
   houseColour: z.string().max(40).nullable().optional(),
   gateColour: z.string().max(40).nullable().optional(),
+  buildingType: z.string().max(40).nullable().optional(),
+  floorsCount: z.number().int().min(1).max(60).nullable().optional(),
+  nearbyLandmark: z.string().max(120).nullable().optional(),
+  landmarkRelation: z
+    .enum(['NEAR', 'OPPOSITE', 'BESIDE', 'NEXT_TO', 'BEHIND', 'BEFORE', 'AFTER'])
+    .nullable()
+    .optional(),
   entranceSide: EntranceSideSchema.nullable().optional(),
+  entranceDescription: z.string().max(180).nullable().optional(),
+  otherFeatures: z.array(z.string().min(1).max(80)).default([]),
+  originalObservation: z.string().max(500).nullable().optional(),
   visualCues: z.array(z.string().min(1).max(80)).default([]),
-  accessNote: z.string().min(1).max(240),
+  accessNote: z.string().min(1).max(320),
   evidenceSpan: z.string().min(1),
 });
 

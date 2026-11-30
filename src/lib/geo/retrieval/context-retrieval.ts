@@ -46,6 +46,7 @@ export interface ContextRetrievalResult {
   resolutionBand: string | null;
   resolvedAddressId: string | null;
   resolvedUnitId: string | null;
+  resolvedBuildingName?: string | null;
   currentProgressM: number;
   totalRouteLengthM: number;
   finalApproachStartM: number;
@@ -55,6 +56,7 @@ export interface ContextRetrievalResult {
   buildingEntrance: {
     lat: number;
     lng: number;
+    buildingName?: string | null;
     description: string | null;
     confidence: string;
   } | null;
@@ -109,6 +111,7 @@ interface DestCueRow {
 interface BuildingRow {
   lng: number | null;
   lat: number | null;
+  canonical_building: string | null;
   building_entrance_desc: string | null;
   entrance_confidence: string;
 }
@@ -303,6 +306,7 @@ export async function retrieveContextMemories(
   let destinationMemoryBlocked = false;
   let destinationMemoryBlockReason: string | null = null;
   let buildingEntrance: ContextRetrievalResult['buildingEntrance'] = null;
+  let resolvedBuildingName: string | null = null;
   const destinationCues: RetrievedDestinationCue[] = [];
 
   if (!order.resolved_address_id) {
@@ -319,6 +323,7 @@ export async function retrieveContextMemories(
       `SELECT
          ST_X(building_entrance_geog::geometry) AS lng,
          ST_Y(building_entrance_geog::geometry) AS lat,
+         canonical_building,
          building_entrance_desc,
          entrance_confidence
        FROM physical_addresses
@@ -326,10 +331,12 @@ export async function retrieveContextMemories(
       [order.resolved_address_id]
     );
     const bldg = bldgRes.rows[0];
+    resolvedBuildingName = bldg?.canonical_building ?? null;
     if (bldg && bldg.lat !== null && bldg.lng !== null) {
       buildingEntrance = {
         lat: bldg.lat,
         lng: bldg.lng,
+        buildingName: bldg.canonical_building,
         description: bldg.building_entrance_desc,
         confidence: bldg.entrance_confidence,
       };
@@ -395,6 +402,7 @@ export async function retrieveContextMemories(
     resolutionBand: order.resolution_band,
     resolvedAddressId: order.resolved_address_id,
     resolvedUnitId: order.resolved_unit_id,
+    resolvedBuildingName,
     currentProgressM: Number(currentProgressM.toFixed(2)),
     totalRouteLengthM,
     finalApproachStartM,

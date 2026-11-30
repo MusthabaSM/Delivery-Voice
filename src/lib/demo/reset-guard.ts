@@ -65,3 +65,39 @@ export async function verifyDemoResetPermission(client: PoolClient): Promise<Dem
     currentDatabase: dbRes.rows[0]?.db_name ?? '',
   });
 }
+
+/**
+ * Narrowly scoped guard for non-destructive per-order demo replay (`restart-delivery`
+ * and `replay-final-approach`). Preserves all shared landmarks/memory and keeps
+ * full destructive DB reset (`POST /api/demo/reset`) strictly forbidden on external TLS.
+ */
+export async function verifyDemoReplayPermission(client: PoolClient): Promise<DemoGuardCheckResult> {
+  if (process.env.APP_ENV !== 'demo') {
+    return { allowed: false, reason: 'APP_ENV must be explicitly set to "demo".' };
+  }
+
+  const { isExternalTls } = resolvePostgresConnection();
+  if (!isExternalTls) {
+    return verifyDemoResetPermission(client);
+  }
+
+  if (process.env.ALLOW_DEMO_REPLAY !== 'true' && process.env.HOSTED_DEMO_MODE !== 'true') {
+    return {
+      allowed: false,
+      reason: 'Hosted demo replay requires ALLOW_DEMO_REPLAY=true (or HOSTED_DEMO_MODE=true).',
+    };
+  }
+
+  const metaRes = await client.query<{ key: string; value: string }>(
+    `SELECT key, value FROM app_metadata WHERE key IN ('hosted_demo', 'demo_geography')`
+  );
+  const map = new Map(metaRes.rows.map((r) => [r.key, r.value]));
+  if (map.get('hosted_demo') !== 'true' && map.get('demo_geography') !== 'indiranagar_bengaluru_osm') {
+    return {
+      allowed: false,
+      reason: 'Hosted demo metadata sentinel is missing. Run `npm run db:init:cloud` first.',
+    };
+  }
+
+  return { allowed: true, reason: 'Hosted demo per-order replay verified.' };
+}

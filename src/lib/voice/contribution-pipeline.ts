@@ -41,6 +41,7 @@ export interface VoiceContributionCommitResult {
   status: 'PERSISTED' | 'NEEDS_CLARIFICATION' | 'UNRESOLVED_SAVED';
   captureId: string;
   contributionId: string | null;
+  deduplicated?: boolean;
   landmarkId: string | null;
   instructionIds: string[];
   destinationObservationIds: string[];
@@ -274,7 +275,13 @@ export async function runVoiceContributionPipeline(
         entranceLng: cap.capture_lng,
         houseColour: obs.houseColour ?? null,
         gateColour: obs.gateColour ?? null,
-        side: obs.entranceSide === 'LEFT' || obs.entranceSide === 'RIGHT' ? obs.entranceSide : 'LEFT',
+        buildingType: obs.buildingType ?? null,
+        floorsCount: obs.floorsCount ?? null,
+        nearbyLandmark: obs.nearbyLandmark ?? null,
+        landmarkRelation: obs.landmarkRelation ?? null,
+        side: obs.entranceSide ?? null,
+        otherFeatures: obs.otherFeatures ?? [],
+        originalObservation: obs.originalObservation ?? input.rawTranscript,
         accessNote: obs.accessNote,
       });
     } else if (obs.kind === 'UNIT_ACCESS') {
@@ -423,6 +430,7 @@ export async function runVoiceContributionPipeline(
     status: unresolvedReason ? 'UNRESOLVED_SAVED' : 'PERSISTED',
     captureId: cap.id,
     contributionId: persisted.contributionId,
+    deduplicated: persisted.deduplicated,
     landmarkId: persisted.landmarkId,
     instructionIds: persisted.instructionIds,
     destinationObservationIds: persisted.destinationObservationIds,

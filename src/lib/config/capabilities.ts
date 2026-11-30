@@ -118,7 +118,9 @@ export function getServerCapabilities(espeakNgAvailable = false): SystemCapabili
     },
     demoSandbox: {
       runtimeEnvEnabled:
-        process.env.ALLOW_DEMO_RESET === 'true' && process.env.APP_ENV === 'demo',
+        !isExternalTls &&
+        process.env.ALLOW_DEMO_RESET === 'true' &&
+        process.env.APP_ENV === 'demo',
     },
   };
 }

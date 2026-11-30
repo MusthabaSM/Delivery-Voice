@@ -264,6 +264,17 @@ export async function GET(request: Request) {
         reliabilityLabel: string;
         conflictWarning: boolean;
         unitNotes: string[];
+        visualDetails?: {
+          houseColour?: string | null;
+          gateColour?: string | null;
+          buildingType?: string | null;
+          floorsCount?: number | null;
+          nearbyLandmark?: string | null;
+          landmarkRelation?: string | null;
+          side?: string | null;
+          otherFeatures?: string[];
+          originalObservation?: string | null;
+        };
       } | null = null;
 
       if (!retrieval.destinationMemoryBlocked && order.resolvedAddressId) {
@@ -293,11 +304,12 @@ export async function GET(request: Request) {
               ? 'Independently Confirmed Entrance'
               : 'Rider-Observed Entrance (Unconfirmed)';
 
+          const payload = primaryEntrance?.semanticPayload ?? {};
           observedEntrance = {
             lat: coords.lat,
             lng: coords.lng,
             description:
-              (primaryEntrance?.semanticPayload?.accessNote as string | undefined) ??
+              (payload.accessNote as string | undefined) ??
               retrieval.buildingEntrance?.description ??
               null,
             reliabilityState: relState,
@@ -306,6 +318,22 @@ export async function GET(request: Request) {
             unitNotes: unitObs
               .map((u) => u.semanticPayload?.accessNote as string | undefined)
               .filter((v): v is string => Boolean(v)),
+            visualDetails: primaryEntrance
+              ? {
+                  houseColour: (payload.houseColour as string | null | undefined) ?? null,
+                  gateColour: (payload.gateColour as string | null | undefined) ?? null,
+                  buildingType: (payload.buildingType as string | null | undefined) ?? null,
+                  floorsCount: (payload.floorsCount as number | null | undefined) ?? null,
+                  nearbyLandmark: (payload.nearbyLandmark as string | null | undefined) ?? null,
+                  landmarkRelation: (payload.landmarkRelation as string | null | undefined) ?? null,
+                  side: (payload.side as string | null | undefined) ?? null,
+                  otherFeatures: Array.isArray(payload.otherFeatures)
+                    ? (payload.otherFeatures as string[])
+                    : [],
+                  originalObservation:
+                    (payload.originalObservation as string | null | undefined) ?? null,
+                }
+              : undefined,
           };
         }
       }

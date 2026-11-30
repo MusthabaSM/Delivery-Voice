@@ -637,6 +637,12 @@ export async function applyLifecycleEvent(
          updated_at = now()`,
       [order.partner_id, order.id, order.pickup_lng, order.pickup_lat]
     );
+    await client.query(
+      `DELETE FROM session_announced_cues
+       WHERE order_id = $1
+         AND outcome <> 'SUPPRESSED_CONFLICT'`,
+      [order.id]
+    );
     await invalidateOpenCaptureSessions(client, order.partner_id, 'New stop activated');
   } else if (['DELIVERY_COMPLETED', 'DELIVERY_FAILED', 'ORDER_CANCELLED'].includes(nextStatus)) {
     await client.query(

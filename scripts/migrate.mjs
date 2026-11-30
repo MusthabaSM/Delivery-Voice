@@ -26,6 +26,7 @@ function resolveSslConfig(databaseUrl) {
 
 async function runMigrations() {
   const connectionString =
+    process.env.DIRECT_DATABASE_URL ||
     process.env.DATABASE_URL ||
     'postgres://deliveryvoice:deliveryvoice@db:5432/deliveryvoice';
 

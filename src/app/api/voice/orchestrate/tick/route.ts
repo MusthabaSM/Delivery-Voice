@@ -17,6 +17,10 @@ const TickSchema = z.object({
   parkedConfirmed: z.boolean().default(false),
   targetLang: SupportedVoiceLanguageSchema.optional(),
   expectedEpoch: z.number().int().positive().optional(),
+  simSpeedMultiplier: z.union([z.literal(0.5), z.literal(1), z.literal(2), z.literal(4)]).optional(),
+  isSeek: z.boolean().optional(),
+  seekProgressM: z.number().min(0).optional(),
+  interactionReason: z.enum(['PLAYBACK', 'SEEK', 'RESUME', 'START']).optional(),
 });
 
 export async function POST(request: Request) {

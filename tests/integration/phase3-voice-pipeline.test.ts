@@ -670,4 +670,85 @@ describe('Phase 3 PostgreSQL + PostGIS Voice Pipeline & Contextual Orchestration
     expect(resWrongTurn.contributionId).toBeNull();
     expect(resWrongTurn.clarificationPrompt).toMatch(/does not match the active route/i);
   });
+
+  it('Check 22: persists rich visual destination attributes in DB and delivers concise multilingual guidance for future riders without leaking unit notes', async () => {
+    await withTx(async (client) => {
+      await applyLifecycleEvent(client, { orderId: ORDER_1, eventType: 'STOP_ACTIVATED' });
+      await updatePartnerSessionState(client, {
+        partnerId: 'partner-a',
+        safetyState: 'SAFELY_PARKED',
+        speedKmh: 0,
+        lat: 12.971664,
+        lng: 77.64402,
+        bearingDeg: 88.6,
+      });
+    });
+
+    const cap = await withTx((client) =>
+      startServerVoiceCapture(client, {
+        partnerId: 'partner-a',
+        orderId: ORDER_1,
+        lat: 12.971664,
+        lng: 77.64402,
+        accuracyM: 5,
+        bearingDeg: 88.6,
+      })
+    );
+
+    const richSpeech =
+      'This is a yellow two-storey house near the temple. It has a black gate and a red nameboard. The entrance is on the left side of the road.';
+    const contrib = await withTx((client) =>
+      runVoiceContributionPipeline(client, {
+        captureId: cap.captureId,
+        partnerId: 'partner-a',
+        orderId: ORDER_1,
+        sourceType: 'WISPR_FLOW_DICTATION',
+        rawTranscript: richSpeech,
+        languageHint: 'en',
+      })
+    );
+    expect(contrib.status).toBe('PERSISTED');
+    expect(contrib.destinationObservationIds).toHaveLength(1);
+
+    const storedPayload = await withTx(async (client) => {
+      const r = await client.query<{ semantic_payload: Record<string, unknown> }>(
+        `SELECT semantic_payload FROM destination_observations WHERE id = $1`,
+        [contrib.destinationObservationIds[0]]
+      );
+      return r.rows[0].semantic_payload;
+    });
+    expect(storedPayload.houseColour).toBe('yellow');
+    expect(storedPayload.gateColour).toBe('black');
+    expect(storedPayload.floorsCount).toBe(2);
+    expect(String(storedPayload.nearbyLandmark).toLowerCase()).toContain('temple');
+    expect(storedPayload.side).toBe('LEFT');
+    expect(storedPayload.otherFeatures).toEqual(
+      expect.arrayContaining([expect.stringMatching(/red nameboard/i)])
+    );
+
+    await completeOrderCleanly(ORDER_1);
+
+    // Partner B approaches House A in Hindi and receives structured visual entrance cue with unverified notice
+    await withTx((client) =>
+      applyLifecycleEvent(client, { orderId: ORDER_2, eventType: 'STOP_ACTIVATED' })
+    );
+    const tickB = await withTx((client) =>
+      evaluateNavigationTick(client, {
+        orderId: ORDER_2,
+        partnerId: 'partner-b',
+        lat: 12.971662,
+        lng: 77.64385,
+        speedKmh: 15,
+        accuracyM: 5,
+        parkedConfirmed: false,
+      })
+    );
+    const entranceCue = tickB.eligibleCues.find((c) => c.category === 'FINAL_APPROACH_ENTRANCE');
+    expect(entranceCue).toBeDefined();
+    expect(entranceCue?.spokenText.toLowerCase()).toContain('yellow');
+    expect(entranceCue?.spokenText.toLowerCase()).toContain('black gate');
+    expect(entranceCue?.spokenText).toContain('असत्यापित');
+    // Order 1 customer private unit text must never appear in shared Order 2 guidance
+    expect(entranceCue?.spokenText).not.toMatch(/Flat\s+3B/i);
+  });
 });

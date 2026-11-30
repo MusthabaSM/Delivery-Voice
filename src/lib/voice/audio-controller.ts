@@ -49,7 +49,15 @@ export class VoicePlaybackController {
   private generation = 0;
   private activeAudio: HTMLAudioElement | null = null;
   private activeAudioUrl: string | null = null;
+  private activeUtterance: SpeechSynthesisUtterance | null = null;
   private activeTtsAbort: AbortController | null = null;
+  private activeCueEssential = false;
+  private conversationalActive = false;
+  private activeSpokenText: string | null = null;
+  private lastCancellationReason: string | null = null;
+  private idleWaiters = new Set<() => void>();
+  private playbackStartedAtMs = 0;
+  private lastPlaybackError: string | null = null;
   private activePlayResolve: ((res: { ok: boolean; outcome: QueueItemLifecycle; reason?: string }) => void) | null = null;
   private speakingListener: ((speaking: boolean, spokenText?: string) => void) | null = null;
 
@@ -71,9 +79,9 @@ export class VoicePlaybackController {
         if (AudioCtx) {
           const ctx = new AudioCtx();
           if (ctx.state === 'suspended') {
-            void ctx.resume().catch(() => {});
+            void ctx.resume().catch(() => { });
           }
-          void ctx.close().catch(() => {});
+          void ctx.close().catch(() => { });
         }
       } catch {
         // Ignore non-critical audio context unlock probe failures
@@ -88,7 +96,7 @@ export class VoicePlaybackController {
     }
   }
 
-  cancelAll(reason = 'Navigation context changed'): void {
+  private stopActiveHandles(reason: string): void {
     this.generation += 1;
     this.activeTtsAbort?.abort();
     this.activeTtsAbort = null;
@@ -114,6 +122,7 @@ export class VoicePlaybackController {
       this.activeAudioUrl = null;
     }
 
+    this.activeUtterance = null;
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -122,14 +131,121 @@ export class VoicePlaybackController {
       }
     }
 
+    this.activeCueEssential = false;
+    this.conversationalActive = false;
+    this.activeSpokenText = null;
+    this.lastCancellationReason = reason;
+    this.playbackStartedAtMs = 0;
     if (this.activePlayResolve) {
       const resolveFn = this.activePlayResolve;
       this.activePlayResolve = null;
       resolveFn({ ok: false, outcome: 'CANCELLED', reason });
     }
+    this.notifyIdleWaiters();
+  }
 
+  getActiveSpokenText(): string | null {
+    return this.activeSpokenText;
+  }
+
+  getLastCancellationReason(): string | null {
+    return this.lastCancellationReason;
+  }
+
+  private notifyIdleWaiters(): void {
+    if (this.isActivelyPlaying()) return;
+    for (const notify of this.idleWaiters) {
+      notify();
+    }
+    this.idleWaiters.clear();
+  }
+
+  isConversationalActive(): boolean {
+    return this.conversationalActive;
+  }
+
+  waitUntilIdle(maxWaitMs = 4500): Promise<void> {
+    if (!this.isActivelyPlaying()) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.idleWaiters.delete(onDone);
+        resolve();
+      }, maxWaitMs);
+      const onDone = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      this.idleWaiters.add(onDone);
+    });
+  }
+
+  isActivelyPlaying(): boolean {
+    return Boolean(
+      this.activePlayResolve || this.activeTtsAbort || this.activeAudio || this.activeUtterance
+    );
+  }
+
+  getActivePlaybackElapsedMs(nowMs = Date.now()): number {
+    if (!this.isActivelyPlaying() || this.playbackStartedAtMs === 0) return 0;
+    return Math.max(0, nowMs - this.playbackStartedAtMs);
+  }
+
+  getLastPlaybackError(): string | null {
+    return this.lastPlaybackError;
+  }
+
+  isSpeechSynthesisBusy(): boolean {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
+    try {
+      return Boolean(window.speechSynthesis.speaking || window.speechSynthesis.pending);
+    } catch {
+      return false;
+    }
+  }
+
+  isEssentialPlaybackActive(): boolean {
+    return this.activeCueEssential;
+  }
+
+  /**
+   * Immediately stops non-essential assistant chatter (e.g. summaries, error hints, confirmations)
+   * while protecting essential safety / imminent turn cues.
+   */
+  interruptNonEssential(reason = 'Interrupted by rider'): boolean {
+    const hasActive = Boolean(
+      this.activePlayResolve || this.activeTtsAbort || this.activeAudio || this.activeUtterance
+    );
+    if (!hasActive || this.activeCueEssential || this.conversationalActive) {
+      return false;
+    }
+    this.stopActiveHandles(reason);
+    this.speakingListener?.(false);
+    return true;
+  }
+
+  cancelAll(reason = 'Navigation context changed'): void {
+    this.stopActiveHandles(reason);
     this.queue.reset();
     this.speakingListener?.(false);
+  }
+
+  /**
+   * Immediately interrupts active speech and expires pending queued chatter upon genuine rider barge-in
+   * (or explicit Tap-to-Interrupt), preserving queue history so cancelled narration never replays.
+   */
+  cancelAllForBargeIn(reason = 'Rider interrupted speech'): boolean {
+    const hadPending = this.queue.getPending().length > 0;
+    const hadActive = Boolean(
+      this.activePlayResolve ||
+      this.activeTtsAbort ||
+      this.activeAudio ||
+      this.activeUtterance ||
+      this.queue.isPlaying()
+    );
+    this.stopActiveHandles(reason);
+    this.queue.forceRecoverStuckQueue(reason);
+    this.speakingListener?.(false);
+    return hadActive || hadPending;
   }
 
   getGeneration(): number {
@@ -139,6 +255,9 @@ export class VoicePlaybackController {
   async playCueNow(
     cue: OrchestratedCue,
     opts?: {
+      essential?: boolean;
+      conversational?: boolean;
+      isStillValid?: () => boolean;
       onResolved?: (meta: {
         ttsProvider: string;
         fallbackUsed: boolean;
@@ -148,7 +267,16 @@ export class VoicePlaybackController {
       }) => void;
     }
   ): Promise<{ ok: boolean; outcome: QueueItemLifecycle; reason?: string }> {
-    const myGen = this.generation;
+    if (opts?.isStillValid && !opts.isStillValid()) {
+      opts.onResolved?.({
+        ttsProvider: 'expired',
+        fallbackUsed: false,
+        fallbackReason: null,
+        outcome: 'EXPIRED',
+        reason: 'Superseded or passed before speech started',
+      });
+      return { ok: false, outcome: 'EXPIRED', reason: 'expired_before_start' };
+    }
 
     if (typeof window === 'undefined') {
       opts?.onResolved?.({
@@ -172,11 +300,40 @@ export class VoicePlaybackController {
       return { ok: false, outcome: 'BLOCKED_AUTOPLAY', reason: 'blocked_by_autoplay' };
     }
 
+    // Prevent concurrent playCueNow() calls from overwriting activePlayResolve or SpeechSynthesis handles
+    if (this.isActivelyPlaying()) {
+      this.stopActiveHandles('Superseded by newer speech request');
+    }
+    const myGen = this.generation;
+
+    const isEssentialCue =
+      opts?.essential ??
+      ['IMMINENT_TURN', 'CONFLICT_CAUTION', 'OFF_ROUTE_REASSESS', 'DESTINATION_ARRIVED', 'FINAL_APPROACH_ENTRANCE'].includes(
+        cue.category
+      );
+    this.activeCueEssential = isEssentialCue;
+    this.conversationalActive = Boolean(opts?.conversational);
+    this.activeSpokenText = cue.spokenText;
+    this.playbackStartedAtMs = Date.now();
     this.speakingListener?.(true, cue.spokenText);
     try {
-      return await this.executePlayback(cue, myGen, opts);
+      const res = await this.executePlayback(cue, myGen, opts);
+      if (!res.ok && res.outcome === 'FAILED' && res.reason) {
+        this.lastPlaybackError = res.reason;
+      } else if (res.ok) {
+        this.lastPlaybackError = null;
+      }
+      return res;
     } finally {
-      this.speakingListener?.(false);
+      // If interrupted/cancelled (generation incremented), cancel/interrupt already emitted speakingListener(false)
+      if (this.generation === myGen) {
+        this.activeCueEssential = false;
+        this.conversationalActive = false;
+        this.activeSpokenText = null;
+        this.playbackStartedAtMs = 0;
+        this.speakingListener?.(false);
+        this.notifyIdleWaiters();
+      }
     }
   }
 
@@ -184,6 +341,7 @@ export class VoicePlaybackController {
     cue: OrchestratedCue,
     myGen: number,
     opts?: {
+      isStillValid?: () => boolean;
       onResolved?: (meta: {
         ttsProvider: string;
         fallbackUsed: boolean;
@@ -193,6 +351,17 @@ export class VoicePlaybackController {
       }) => void;
     }
   ): Promise<{ ok: boolean; outcome: QueueItemLifecycle; reason?: string }> {
+    if (opts?.isStillValid && !opts.isStillValid()) {
+      opts.onResolved?.({
+        ttsProvider: 'expired',
+        fallbackUsed: false,
+        fallbackReason: null,
+        outcome: 'EXPIRED',
+        reason: 'Expired before TTS start',
+      });
+      return { ok: false, outcome: 'EXPIRED', reason: 'expired_before_tts' };
+    }
+
     // 1. Browser SpeechSynthesis when matching voice is verified present
     const matchingVoice = findMatchingBrowserVoice(cue.language);
     if (matchingVoice && 'speechSynthesis' in window) {
@@ -203,12 +372,88 @@ export class VoicePlaybackController {
             const utt = new SpeechSynthesisUtterance(cue.spokenText);
             utt.voice = matchingVoice;
             utt.lang = matchingVoice.lang;
-            const guardTimer = setTimeout(() => {
+            // Hold a strong reference so Chromium does not GC the utterance before onend fires
+            this.activeUtterance = utt;
+            // Smart stall probe: only recover early if SpeechSynthesis silently stopped speaking
+            // without emitting onend; never cut off legitimate active speech mid-sentence.
+            let speechStartedAt = 0;
+            let quietProbesAfterStart = 0;
+            let startProbeTimer: ReturnType<typeof setTimeout> | null = null;
+            let postStartMonitor: ReturnType<typeof setInterval> | null = null;
+            let guardTimer: ReturnType<typeof setTimeout> | null = null;
+
+            const clearSpeechTimers = () => {
+              if (startProbeTimer) clearTimeout(startProbeTimer);
+              if (postStartMonitor) clearInterval(postStartMonitor);
+              if (guardTimer) clearTimeout(guardTimer);
+              startProbeTimer = null;
+              postStartMonitor = null;
+              guardTimer = null;
+            };
+
+            guardTimer = setTimeout(() => {
+              clearSpeechTimers();
+              this.activeUtterance = null;
               this.activePlayResolve = null;
+              try {
+                window.speechSynthesis.cancel();
+              } catch {
+                // Ignore
+              }
               resolve({ ok: true, outcome: 'SPOKEN' });
-            }, 9000);
+            }, 24000);
+
+            startProbeTimer = setTimeout(() => {
+              if (this.activeUtterance === utt && speechStartedAt === 0 && !this.isSpeechSynthesisBusy()) {
+                clearSpeechTimers();
+                this.activeUtterance = null;
+                this.activePlayResolve = null;
+                try {
+                  window.speechSynthesis.cancel();
+                } catch {
+                  // Ignore
+                }
+                resolve({
+                  ok: false,
+                  outcome: 'FAILED',
+                  reason: 'Browser SpeechSynthesis ended without callback',
+                });
+              }
+            }, 4500);
+
+            (utt as SpeechSynthesisUtterance & { onstart?: (() => void) | null }).onstart = () => {
+              speechStartedAt = Date.now();
+              quietProbesAfterStart = 0;
+              if (startProbeTimer) {
+                clearTimeout(startProbeTimer);
+                startProbeTimer = null;
+              }
+              postStartMonitor = setInterval(() => {
+                if (this.activeUtterance !== utt) {
+                  clearSpeechTimers();
+                  return;
+                }
+                if (!this.isSpeechSynthesisBusy()) {
+                  quietProbesAfterStart += 1;
+                  if (quietProbesAfterStart >= 2) {
+                    clearSpeechTimers();
+                    this.activeUtterance = null;
+                    this.activePlayResolve = null;
+                    resolve({
+                      ok: true,
+                      outcome: 'SPOKEN',
+                      reason: 'SpeechSynthesis quiet after start without onend',
+                    });
+                  }
+                } else {
+                  quietProbesAfterStart = 0;
+                }
+              }, 1500);
+            };
+
             utt.onend = () => {
-              clearTimeout(guardTimer);
+              clearSpeechTimers();
+              this.activeUtterance = null;
               this.activePlayResolve = null;
               if (this.generation !== myGen) {
                 resolve({ ok: false, outcome: 'CANCELLED', reason: 'Cancelled during speech' });
@@ -217,7 +462,8 @@ export class VoicePlaybackController {
               }
             };
             utt.onerror = (ev) => {
-              clearTimeout(guardTimer);
+              clearSpeechTimers();
+              this.activeUtterance = null;
               this.activePlayResolve = null;
               const isInterrupted = ev.error === 'interrupted' || ev.error === 'canceled';
               if (this.generation !== myGen || isInterrupted) {
@@ -264,6 +510,11 @@ export class VoicePlaybackController {
     // 2. Server-routed TTS (Sarvam AI if configured -> eSpeak NG WAV fallback)
     const abortCtrl = new AbortController();
     this.activeTtsAbort = abortCtrl;
+    let timedOut = false;
+    const fetchTimeout = setTimeout(() => {
+      timedOut = true;
+      abortCtrl.abort();
+    }, 8000);
     try {
       const res = await fetch('/api/voice/tts', {
         method: 'POST',
@@ -287,6 +538,17 @@ export class VoicePlaybackController {
         return { ok: false, outcome: 'CANCELLED', reason: 'cancelled_context_change' };
       }
 
+      if (opts?.isStillValid && !opts.isStillValid()) {
+        opts.onResolved?.({
+          ttsProvider: 'expired',
+          fallbackUsed: false,
+          fallbackReason: null,
+          outcome: 'EXPIRED',
+          reason: 'Expired during TTS synthesis latency',
+        });
+        return { ok: false, outcome: 'EXPIRED', reason: 'expired_during_tts_fetch' };
+      }
+
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
         const reason = `playback_failed: ${errBody.error ?? res.status}`;
@@ -304,9 +566,20 @@ export class VoicePlaybackController {
       const fallbackUsed = res.headers.get('X-TTS-Fallback-Used') === 'true';
       const fallbackReason = res.headers.get('X-TTS-Fallback-Reason') || null;
       const blob = await res.blob();
+      clearTimeout(fetchTimeout);
 
       if (this.generation !== myGen) {
         return { ok: false, outcome: 'CANCELLED', reason: 'cancelled_before_play' };
+      }
+      if (opts?.isStillValid && !opts.isStillValid()) {
+        opts.onResolved?.({
+          ttsProvider: 'expired',
+          fallbackUsed: false,
+          fallbackReason: null,
+          outcome: 'EXPIRED',
+          reason: 'Expired before audio buffer playback',
+        });
+        return { ok: false, outcome: 'EXPIRED', reason: 'expired_before_audio_play' };
       }
 
       const url = URL.createObjectURL(blob);
@@ -318,9 +591,9 @@ export class VoicePlaybackController {
           const audio = new Audio(url);
           this.activeAudio = audio;
           const timer = setTimeout(() => {
-            this.activePlayResolve = null;
-            resolve({ ok: true, outcome: 'SPOKEN' });
-          }, 9500);
+            cleanup();
+            resolve({ ok: false, outcome: 'FAILED', reason: 'Audio playback safety timeout' });
+          }, 22000);
 
           const cleanup = () => {
             clearTimeout(timer);
@@ -385,7 +658,7 @@ export class VoicePlaybackController {
       });
       return audioOutcome;
     } catch (err) {
-      if ((err as { name?: string })?.name === 'AbortError' || this.generation !== myGen) {
+      if (!timedOut && ((err as { name?: string })?.name === 'AbortError' || this.generation !== myGen)) {
         opts?.onResolved?.({
           ttsProvider: 'cancelled',
           fallbackUsed: false,
@@ -395,7 +668,11 @@ export class VoicePlaybackController {
         });
         return { ok: false, outcome: 'CANCELLED', reason: 'cancelled_abort' };
       }
-      const reason = err instanceof Error ? err.message : 'TTS fetch failed';
+      const reason = timedOut
+        ? 'TTS synthesis request timed out'
+        : err instanceof Error
+          ? err.message
+          : 'TTS fetch failed';
       opts?.onResolved?.({
         ttsProvider: 'text-only',
         fallbackUsed: true,
@@ -405,6 +682,7 @@ export class VoicePlaybackController {
       });
       return { ok: false, outcome: 'FAILED', reason };
     } finally {
+      clearTimeout(fetchTimeout);
       if (this.activeTtsAbort === abortCtrl) {
         this.activeTtsAbort = null;
       }

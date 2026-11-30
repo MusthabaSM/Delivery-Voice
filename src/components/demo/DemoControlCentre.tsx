@@ -26,6 +26,7 @@ import type { OrchestrationTickResult } from '@/lib/voice/orchestrator/decision-
 import {
   SharedMemoryInspector,
   type MemoryInspectData,
+  type RecentPersistedIds,
 } from '@/components/inspector/SharedMemoryInspector';
 
 export type DemoEvidenceTab = 'address' | 'nlu' | 'history' | 'inspector';
@@ -75,6 +76,7 @@ export function DemoControlCentre({
   voiceTrace,
   spokenHistory,
   inspectData,
+  recentPersistedIds = null,
   resetLoading,
   resetMessage,
   onSelectScenario,
@@ -108,6 +110,7 @@ export function DemoControlCentre({
   voiceTrace: VoiceTraceData | null;
   spokenHistory: SpokenLogEntry[];
   inspectData: MemoryInspectData | null;
+  recentPersistedIds?: RecentPersistedIds | null;
   resetLoading: boolean;
   resetMessage: string | null;
   onSelectScenario: (scenario: 'A' | 'B' | 'C') => Promise<void>;
@@ -134,7 +137,7 @@ export function DemoControlCentre({
   return (
     <div className="flex flex-col gap-4">
       {/* ═══ Scenario Selection & GPS Simulation ═══ */}
-      <div className="divide-y divide-dv-border rounded-xl border border-dv-border bg-dv-surface">
+      <div className="divide-y divide-dv-border rounded-2xl border border-dv-border bg-dv-surface overflow-hidden">
         {/* Scenario Section */}
         <div className="p-4 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -223,20 +226,26 @@ export function DemoControlCentre({
                     },
                   ];
             return (
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
                 {steps.map((st, idx) => (
                   <span key={st.label} className="inline-flex items-center gap-1.5">
                     <span
-                      className={`rounded-full px-2 py-0.5 font-semibold ${
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold transition-colors ${
                         st.done
-                          ? 'bg-emerald-100 text-emerald-800'
+                          ? 'bg-teal-50 text-dv-teal ring-1 ring-teal-200'
                           : 'bg-slate-100 text-dv-text-secondary'
                       }`}
                     >
-                      {st.done ? '✓ ' : ''}
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          st.done ? 'bg-dv-teal' : 'bg-slate-400'
+                        }`}
+                      />
                       {st.label}
                     </span>
-                    {idx < steps.length - 1 && <span className="text-slate-300">→</span>}
+                    {idx < steps.length - 1 && (
+                      <span className={`h-[2px] w-3 rounded-full ${st.done ? 'bg-dv-teal/60' : 'bg-slate-200'}`} />
+                    )}
                   </span>
                 ))}
               </div>
@@ -438,7 +447,7 @@ export function DemoControlCentre({
       </div>
 
       {/* ═══ Evidence & Shared Knowledge Panel ═══ */}
-      <div className="rounded-xl border border-dv-border bg-dv-surface">
+      <div className="overflow-hidden rounded-2xl border border-dv-border bg-dv-surface">
         <div className="flex flex-wrap gap-1 border-b border-dv-border p-2">
           {([
             ['inspector', 'Shared Knowledge', Database],
@@ -689,6 +698,7 @@ export function DemoControlCentre({
             <SharedMemoryInspector
               data={inspectData}
               activePartnerId={activePartnerId}
+              recentPersistedIds={recentPersistedIds}
               onValidateMemory={onValidateMemory}
             />
           )}

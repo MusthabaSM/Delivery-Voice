@@ -13,6 +13,7 @@ DeliveryVoice incorporates open-source libraries, fonts, speech tools, and geogr
 - **Vitest** (`vitest`) — MIT License
 - **Inter Variable Font** (`src/app/fonts/inter-latin-var.woff2`) — SIL Open Font License 1.1
 - **eSpeak NG** (installed inside Docker runner container for offline multilingual TTS fallback) — GPLv3+
+- **MediaPipe Tasks Audio & YAMNet** (`@mediapipe/tasks-audio` and bundled `public/models/yamnet.tflite` pretrained AudioSet classifier) — Apache License 2.0
 
 ## Geographic Data & Vector Tiles
 

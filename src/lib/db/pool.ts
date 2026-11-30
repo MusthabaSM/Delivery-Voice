@@ -31,14 +31,26 @@ declare global {
 
 export function getPool(): Pool {
   if (!globalThis.__deliveryVoicePool) {
-    const { connectionString, ssl } = resolvePostgresConnection();
-    globalThis.__deliveryVoicePool = new PgPool({
+    const { connectionString, ssl, isExternalTls } = resolvePostgresConnection();
+    const isServerless = Boolean(process.env.VERCEL) || isExternalTls || connectionString.includes('-pooler.');
+
+    const pool = new PgPool({
       connectionString,
       ssl,
-      max: 10,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 5000,
+      max: isServerless ? 5 : 10,
+      idleTimeoutMillis: isServerless ? 10000 : 30000,
+      connectionTimeoutMillis: 10000,
+      query_timeout: 15000,
+      statement_timeout: 15000,
+      allowExitOnIdle: isServerless,
     });
+
+    // Prevent idle Neon/PgBouncer connection drops from crashing the serverless process
+    pool.on('error', (err) => {
+      console.error('[db/pool] Unexpected idle client error (will recover on next checkout):', err.message);
+    });
+
+    globalThis.__deliveryVoicePool = pool;
   }
   return globalThis.__deliveryVoicePool;
 }

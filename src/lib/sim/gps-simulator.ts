@@ -140,13 +140,13 @@ export function interpolatePositionAtProgress(
     }
   }
 
-  // Find next upcoming turn junction ahead of current progressM
+  // Find next upcoming turn junction strictly ahead of current progressM
   let upcomingTurn: UpcomingRouteTurn | null = null;
   for (let i = stepIdx; i < route.steps.length - 1; i += 1) {
     const cur = route.steps[i];
     const next = route.steps[i + 1];
     const actionType = classifyTurn(cur.bearingDeg, next.bearingDeg);
-    if (actionType !== 'GO_STRAIGHT' && cur.endProgressM >= progressM - 0.5) {
+    if (actionType !== 'GO_STRAIGHT' && cur.endProgressM > progressM + 0.5) {
       const jCoord = cur.coordinates[cur.coordinates.length - 1];
       upcomingTurn = {
         fromSegmentId: cur.segmentId,
@@ -154,7 +154,7 @@ export function interpolatePositionAtProgress(
         toRoadName: next.roadName,
         actionType,
         maneuverProgressM: cur.endProgressM,
-        distanceToManeuverM: Number(Math.max(0, cur.endProgressM - progressM).toFixed(1)),
+        distanceToManeuverM: Number(Math.max(1, cur.endProgressM - progressM).toFixed(1)),
         maneuverLat: jCoord[1],
         maneuverLng: jCoord[0],
       };

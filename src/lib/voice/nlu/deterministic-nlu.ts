@@ -43,7 +43,254 @@ const COLOUR_LEXICON: Array<{ canonical: string; re: RegExp }> = [
   { canonical: 'grey', re: /\b(?:grey|gray|saambal)\b|சாம்பல்|க்ரே|ग्रे/iu },
   { canonical: 'brown', re: /\b(?:brown|bhoora)\b|பிரவுன்|भूरा/iu },
   { canonical: 'black', re: /\b(?:black|karuppu|kaala|kala)\b|கருப்பு|கறுப்பு|பிளாக்|काला|काले|ब्लैक/iu },
+  { canonical: 'orange', re: /\b(?:orange|narangi|kaavi)\b|ஆரஞ்சு|संतरी|ऑरेंज/iu },
+  { canonical: 'pink', re: /\b(?:pink|gulabi)\b|பிங்க்|गुलाबी/iu },
+  { canonical: 'cream', re: /\b(?:cream|beige|ivory)\b|க்ரீம்|क्रीम/iu },
 ];
+
+const COLOUR_WORDS_EN = 'white|blue|green|red|yellow|grey|gray|brown|black|orange|pink|cream|beige|ivory|vellai|safed|neelam|neela|pachai|hara|sigappu|laal|manjal|peela|karuppu|kaala|kala';
+
+function findCanonicalColour(snippet: string): string | null {
+  for (const c of COLOUR_LEXICON) {
+    if (c.re.test(snippet)) return c.canonical;
+  }
+  return null;
+}
+
+export interface ExtractedBuildingVisuals {
+  houseColour: string | null;
+  gateColour: string | null;
+  buildingType: string | null;
+  floorsCount: number | null;
+  nearbyLandmark: string | null;
+  landmarkRelation: 'NEAR' | 'OPPOSITE' | 'BESIDE' | 'NEXT_TO' | 'BEHIND' | 'BEFORE' | 'AFTER' | null;
+  entranceSide: 'LEFT' | 'RIGHT' | 'FRONT' | 'BACK' | 'ADJACENT_STREET' | null;
+  otherFeatures: string[];
+  visualCues: string[];
+  accessNote: string;
+}
+
+function parseFloorsCount(text: string): number | null {
+  const numWordMap: Record<string, number> = {
+    single: 1,
+    one: 1,
+    two: 2,
+    double: 2,
+    three: 3,
+    triple: 3,
+    four: 4,
+    five: 5,
+    six: 6,
+  };
+  const m = text.match(
+    /\b(single|one|two|double|three|triple|four|five|six|\d{1,2})[-\s]*(?:storey|storeys|story|stories|storied|floor(?:ed|s)?|மாடி|मंजिल|मंजिला)\b/iu
+  );
+  if (!m?.[1]) return null;
+  const tok = m[1].toLowerCase();
+  if (numWordMap[tok] !== undefined) return numWordMap[tok];
+  const n = Number.parseInt(tok, 10);
+  return Number.isFinite(n) && n >= 1 && n <= 60 ? n : null;
+}
+
+function detectBuildingType(text: string): string | null {
+  if (/\b(apartment|apartments|apt|flat\s+complex)\b|அபார்ட்மெண்ட்|अपार्टमेंट/iu.test(text)) return 'apartment';
+  if (/\b(villa)\b/i.test(text)) return 'villa';
+  if (/\b(complex|tower|residency|enclave)\b/i.test(text)) return 'complex';
+  if (/\b(building)\b|பில்டிங்|கட்டிடம்|बिल्डिंग|इमारत/iu.test(text)) return 'building';
+  if (/\b(house|home)\b|வீடு|ஹவுஸ்|घर|मकान/iu.test(text)) return 'house';
+  if (/\b(shop|store|office)\b|கடை|दुकान/iu.test(text)) return 'shop';
+  return null;
+}
+
+function extractNearbyLandmark(
+  text: string
+): {
+  nearbyLandmark: string | null;
+  landmarkRelation: ExtractedBuildingVisuals['landmarkRelation'];
+} {
+  const patterns: Array<{
+    re: RegExp;
+    relation: NonNullable<ExtractedBuildingVisuals['landmarkRelation']>;
+  }> = [
+    { re: /\bopposite(?:\s+to)?\s+(?:the\s+)?([A-Za-z0-9\s]{2,40}?)(?=[.,;!?\n]|(?:\s+(?:and|with|it|the\s+entrance|on\s+the)\b)|$)/iu, relation: 'OPPOSITE' },
+    { re: /\bnext\s+to\s+(?:the\s+)?([A-Za-z0-9\s]{2,40}?)(?=[.,;!?\n]|(?:\s+(?:and|with|it|the\s+entrance|on\s+the)\b)|$)/iu, relation: 'NEXT_TO' },
+    { re: /\bbeside\s+(?:the\s+)?([A-Za-z0-9\s]{2,40}?)(?=[.,;!?\n]|(?:\s+(?:and|with|it|the\s+entrance|on\s+the)\b)|$)/iu, relation: 'BESIDE' },
+    { re: /\bbehind\s+(?:the\s+)?([A-Za-z0-9\s]{2,40}?)(?=[.,;!?\n]|(?:\s+(?:and|with|it|the\s+entrance|on\s+the)\b)|$)/iu, relation: 'BEHIND' },
+    { re: /\bnear\s+(?:the\s+|to\s+)?([A-Za-z0-9\s]{2,40}?)(?=[.,;!?\n]|(?:\s+(?:and|with|it|the\s+entrance|on\s+the)\b)|$)/iu, relation: 'NEAR' },
+    { re: /\bafter\s+(?:the\s+)?([A-Za-z0-9\s]{2,40}?)(?=[.,;!?\n]|(?:\s+(?:and|with|it|the\s+entrance|on\s+the)\b)|$)/iu, relation: 'AFTER' },
+    { re: /\bbefore\s+(?:the\s+)?([A-Za-z0-9\s]{2,40}?)(?=[.,;!?\n]|(?:\s+(?:and|with|it|the\s+entrance|on\s+the)\b)|$)/iu, relation: 'BEFORE' },
+  ];
+  for (const p of patterns) {
+    const m = text.match(p.re);
+    const candidate = m?.[1]?.trim();
+    if (
+      candidate &&
+      candidate.length >= 2 &&
+      !/^(?:road|street|left|right|entrance|door|gate|house|building|it|this|that)$/i.test(candidate)
+    ) {
+      return { nearbyLandmark: candidate, landmarkRelation: p.relation };
+    }
+  }
+  return { nearbyLandmark: null, landmarkRelation: null };
+}
+
+function extractOtherVisualFeatures(text: string): string[] {
+  const features: string[] = [];
+  const featureRes = [
+    new RegExp(`\\b(?:(?:${COLOUR_WORDS_EN})\\s+)?(?:name\\s*board|nameplate|sign\\s*board|signage|shutter|arch|pillar|pillars|balcony|wall|grill|grills|fence|porch|awning|tree)\\b`, 'giu'),
+    /\b(?:corner\s+(?:plot|house|building)|dead\s+end|narrow\s+(?:lane|alley)|glass\s+door|wooden\s+door|sliding\s+gate|rolling\s+shutter|security\s+(?:cabin|guard|desk))\b/giu,
+  ];
+  for (const re of featureRes) {
+    const matches = text.match(re);
+    if (matches) {
+      for (const m of matches) {
+        const clean = m.trim().toLowerCase();
+        if (clean && !features.includes(clean)) features.push(clean);
+      }
+    }
+  }
+  return features.slice(0, 6);
+}
+
+/**
+ * Extracts structured visual attributes from a single or multi-sentence building description
+ * without fabricating missing values.
+ */
+export function extractBuildingVisualAttributes(text: string): ExtractedBuildingVisuals {
+  const foundColours: string[] = [];
+  for (const c of COLOUR_LEXICON) {
+    if (c.re.test(text)) foundColours.push(c.canonical);
+  }
+
+  let houseColour: string | null = null;
+  let gateColour: string | null = null;
+
+  const houseAdjRe = new RegExp(
+    `\\b(${COLOUR_WORDS_EN})\\b(?:\\s+(?:single|one|two|three|four|double|\\d+)[\\s-]*(?:storey|story|floor(?:ed)?|painted|coloured|colored))?\\s+(?:house|building|home|apartment|villa|ghar|veedu|makaan)\\b|(வெள்ளை|வொயிட்|நீல|பச்சை|சிவப்பு|மஞ்சள்|சாம்பல்|கருப்பு)\\s*(?:வீடு|ஹவுஸ்|பில்டிங்)|(सफेद|सफ़ेद|व्हाइट|नीला|हरा|लाल|पीला|काला|भूरा)\\s*(?:घर|मकान|बिल्डिंग)`,
+    'iu'
+  );
+  const housePredRe = new RegExp(
+    `\\b(?:house|building|home|apartment|villa)\\s+(?:is|painted|in)\\s+(?:a\\s+)?(${COLOUR_WORDS_EN})\\b`,
+    'iu'
+  );
+  const gateAdjRe = new RegExp(
+    `\\b(${COLOUR_WORDS_EN})\\s+(?:main\\s+|sliding\\s+|iron\\s+|metal\\s+|wooden\\s+)?(?:gate|door|darwaza)\\b|(வெள்ளை|நீல|ப்ளூ|பச்சை|சிவப்பு|மஞ்சள்|சாம்பல்|கருப்பு|பிரவுன்)\\s*(?:கேட்|வாசல்)|(सफेद|नीला|नीले|ब्लू|हरा|लाल|पीला|काला|काले|भूरा|भूरी)\\s*(?:गेट|दरवाजा)`,
+    'iu'
+  );
+  const gatePredRe = new RegExp(
+    `\\b(?:gate|door)\\s+(?:is|was|painted|colou?red)?\\s*(?:is\\s+)?(${COLOUR_WORDS_EN})\\b`,
+    'iu'
+  );
+
+  const houseMatch = text.match(houseAdjRe) || text.match(housePredRe);
+  if (houseMatch?.[0]) {
+    houseColour = findCanonicalColour(houseMatch[0]);
+  }
+  const gateMatch = text.match(gateAdjRe) || text.match(gatePredRe);
+  if (gateMatch?.[0]) {
+    gateColour = findCanonicalColour(gateMatch[0]);
+  }
+
+  if (!houseColour && !gateColour && foundColours.length === 1) {
+    if (/\bgate|door|கேட்|गेट|दरवाजा/iu.test(text)) {
+      gateColour = foundColours[0];
+    } else {
+      houseColour = foundColours[0];
+    }
+  }
+
+  const buildingType = detectBuildingType(text);
+  const floorsCount = parseFloorsCount(text);
+  const { nearbyLandmark, landmarkRelation } = extractNearbyLandmark(text);
+  const entranceSide = detectSide(text);
+  const otherFeatures = extractOtherVisualFeatures(text);
+
+  const summaryParts: string[] = [];
+  if (houseColour || floorsCount || buildingType) {
+    const descBits = [
+      houseColour,
+      floorsCount ? `${floorsCount}-storey` : null,
+      buildingType ?? (houseColour || floorsCount ? 'building' : null),
+    ].filter(Boolean);
+    if (descBits.length > 0) summaryParts.push(descBits.join(' '));
+  }
+  if (gateColour) summaryParts.push(`${gateColour} gate`);
+  for (const f of otherFeatures) {
+    summaryParts.push(f);
+  }
+  if (nearbyLandmark) {
+    const rel = (landmarkRelation || 'near').toLowerCase().replace('_', ' ');
+    summaryParts.push(`${rel} ${nearbyLandmark}`);
+  }
+  if (entranceSide) {
+    summaryParts.push(`entrance on ${entranceSide.toLowerCase()} side`);
+  }
+
+  return {
+    houseColour,
+    gateColour,
+    buildingType,
+    floorsCount,
+    nearbyLandmark,
+    landmarkRelation,
+    entranceSide,
+    otherFeatures,
+    visualCues: foundColours,
+    accessNote: summaryParts.length > 0 ? summaryParts.join(', ') : text.trim(),
+  };
+}
+
+/**
+ * Applies a natural spoken correction (e.g., "Actually, the gate is brown, not black")
+ * to an in-progress destination description draft while preserving remaining attributes.
+ */
+export function applyDestinationAttributeCorrection(
+  currentDraft: string,
+  correctionUtterance: string
+): string {
+  const corr = correctionUtterance.trim();
+  const attrNot = corr.match(
+    /(?:the\s+)?(gate|door|house|building|home)(?:\s+(?:colour|color))?\s+(?:is|was|to)?\s*([a-z]{3,18})(?:,?\s+not\s+([a-z]{3,18}))?/i
+  );
+  if (attrNot?.[1] && attrNot?.[2]) {
+    const noun = attrNot[1].toLowerCase();
+    const newCol = attrNot[2].trim().toLowerCase();
+    const oldCol = attrNot[3]?.trim().toLowerCase();
+
+    if (oldCol) {
+      const pairRe = new RegExp(`\\b${oldCol}\\s+${noun}\\b`, 'gi');
+      if (pairRe.test(currentDraft)) {
+        return currentDraft.replace(pairRe, `${newCol} ${noun}`);
+      }
+      const oldWordRe = new RegExp(`\\b${oldCol}\\b`, 'gi');
+      if (oldWordRe.test(currentDraft)) {
+        return currentDraft.replace(oldWordRe, newCol);
+      }
+    }
+
+    const existingAdjRe = new RegExp(`\\b(${COLOUR_WORDS_EN})\\s+${noun}\\b`, 'i');
+    if (existingAdjRe.test(currentDraft)) {
+      return currentDraft.replace(existingAdjRe, `${newCol} ${noun}`);
+    }
+    const existingPredRe = new RegExp(`\\b${noun}\\s+is\\s+(${COLOUR_WORDS_EN})\\b`, 'i');
+    if (existingPredRe.test(currentDraft)) {
+      return currentDraft.replace(existingPredRe, `${noun} is ${newCol}`);
+    }
+
+    return `${currentDraft.replace(/[.!?]+$/, '')}. ${noun} is ${newCol}.`;
+  }
+
+  const sideMatch = corr.match(/\b(left|right|front|back)\b/i);
+  if (sideMatch?.[1] && /\b(side|left|right|entrance)\b/i.test(corr)) {
+    const newSide = sideMatch[1].toLowerCase();
+    if (/\b(?:left|right|front|back)(?:\s+side)?\b/i.test(currentDraft)) {
+      return currentDraft.replace(/\b(?:left|right|front|back)\s+side\b/i, `${newSide} side`);
+    }
+    return `${currentDraft.replace(/[.!?]+$/, '')}. Entrance on the ${newSide} side.`;
+  }
+
+  return `${currentDraft.replace(/[.!?]+$/, '')}. ${corr}`;
+}
 
 const CATEGORY_HINTS: Array<{ category: 'MEDICAL' | 'SHOP' | 'TEMPLE' | 'JUNCTION' | 'GATE' | 'HAZARD' | 'OTHER'; re: RegExp }> = [
   { category: 'MEDICAL', re: /\b(?:medical|medicals|pharmacy|clinic|hospital|chemist)\b|மெடிக்கல்(?:ஸ்)?|மருந்தகம்|பார்மசி|मेडिकल|फार्मेसी|दवाई/iu },
@@ -220,6 +467,8 @@ export function interpretDeterministic(rawTranscript: string): VoiceInterpretati
   const observations: SemanticObservation[] = [];
   let lastLandmarkName: string | null = null;
 
+  const entranceClauses: string[] = [];
+
   for (const clause of clauses) {
     // 1. Repeat instruction command
     if (/\b(?:repeat|say\s+again)\b|மீண்டும்\s*சொல்லுங்க|மறுபடியும்\s*சொல்லுங்க|दोबारा\s*(?:बोलो|बताओ)/iu.test(clause)) {
@@ -289,63 +538,26 @@ export function interpretDeterministic(rawTranscript: string): VoiceInterpretati
       });
     }
 
-    // 5. Building entrance + house/gate colour visual cues
-    const isEntranceClause =
-      /\b(?:house|building|gate|entrance|door|main\s+door)\b|வீடு|ஹவுஸ்|கேட்|வாசல்|घर|मकान|गेट|दरवाजा|दरवाज़ा/iu.test(
-        clause
-      );
-    if (isEntranceClause) {
-      const foundColours: string[] = [];
-      for (const c of COLOUR_LEXICON) {
-        if (c.re.test(clause)) foundColours.push(c.canonical);
-      }
-
-      // Bind colours specifically to house vs gate when both appear
-      let houseColour: string | null = null;
-      let gateColour: string | null = null;
-      const houseBeforeCol = /\b(white|blue|green|red|yellow|grey|gray|brown)\s+(?:house|building|ghar|veedu|makaan)\b|(வெள்ளை|வொயிட்|நீல|பச்சை|சிவப்பு|மஞ்சள்|சாம்பல்)\s*(?:வீடு|ஹவுஸ்)|(सफेद|सफ़ेद|व्हाइट|नीला|हरा|लाल|पीला)\s*(?:घर|मकान)/iu.exec(clause);
-      const gateBeforeCol = /\b(white|blue|green|red|yellow|grey|gray|brown)\s+(?:gate|door|darwaza)\b|(வெள்ளை|நீல|ப்ளூ|பச்சை|சிவப்பு|மஞ்சள்|சாம்பல்)\s*(?:கேட்|வாசல்)|(सफेद|नीला|नीले|ब्लू|हरा|लाल|पीला)\s*(?:गेट|दरवाजा)/iu.exec(clause);
-
-      if (houseBeforeCol) {
-        const hit = COLOUR_LEXICON.find((c) => c.re.test(houseBeforeCol[0]));
-        if (hit) houseColour = hit.canonical;
-      }
-      if (gateBeforeCol) {
-        const hit = COLOUR_LEXICON.find((c) => c.re.test(gateBeforeCol[0]));
-        if (hit) gateColour = hit.canonical;
-      }
-      if (!houseColour && !gateColour && foundColours.length === 1) {
-        if (/gate|கேட்|गेट|दरवाजा/iu.test(clause)) gateColour = foundColours[0];
-        else houseColour = foundColours[0];
-      }
-
-      observations.push({
-        kind: 'BUILDING_ENTRANCE',
-        confirmed: true,
-        houseColour,
-        gateColour,
-        entranceSide: detectSide(clause),
-        visualCues: foundColours,
-        accessNote: clause,
-        evidenceSpan: clause,
-      });
-    }
-
-    // 6. Landmark extraction (distinguish PROXIMAL vs REMOTE per clause!)
-    const remoteMatch = REMOTE_OFFSET_PATTERNS.map((p) => {
-      const m = clause.match(p.re);
-      return m ? p.extract(m) : null;
-    }).find((v): v is string => Boolean(v));
-
-    const hasExplicitProximal = PROXIMAL_MARKERS_RE.test(clause);
-    const extractedLandmark = extractLandmarkNameFromClause(clause);
-
     // Strip negated directions & non-maneuver side descriptors ("on the left") before detecting turns
     const unnegatedClause = stripNegations(clause);
     const hasExplicitTurnVerb =
       /\b(?:turn|take|go)\b|திரும்ப|எடு|பண்ணு|முड़|लें|लो|जाएं|जाओ|mud|edunga|thirumbunga|lena|mudo/iu.test(
         unnegatedClause
       );
+
+    // 5. Building entrance + visual cues (defer merge so multi-sentence descriptions form one rich record)
+    const isEntranceClause =
+      /\b(?:house|home|building|apartment|villa|complex|gate|entrance|door|main\s+door|storey|storeys|story|stories|nameboard|nameplate|shutter)\b|வீடு|ஹவுஸ்|கேட்|வாசல்|घर|मकान|गेट|दरवाजा|दरवाज़ा/iu.test(
+        clause
+      ) ||
+      (entranceClauses.length > 0 &&
+        !hasExplicitTurnVerb &&
+        Boolean(detectSide(clause) || extractNearbyLandmark(clause).nearbyLandmark || findCanonicalColour(clause)));
+
+    if (isEntranceClause) {
+      entranceClauses.push(clause);
+    }
+
     const maneuverCandidateClause =
       isEntranceClause && !hasExplicitTurnVerb
         ? ''
@@ -367,29 +579,41 @@ export function interpretDeterministic(rawTranscript: string): VoiceInterpretati
       continue;
     }
 
-    if (extractedLandmark) {
-      lastLandmarkName = extractedLandmark;
-      const canonicalEnglishName = transliterateLandmarkNameToEnglish(extractedLandmark);
-      const category = inferCategory(extractedLandmark);
+    // 6. Landmark extraction (skip pure building description clauses unless accompanied by a turn)
+    let clauseLandmark: string | null = null;
+    if (!isEntranceClause || hasExplicitTurnVerb) {
+      const remoteMatch = REMOTE_OFFSET_PATTERNS.map((p) => {
+        const m = clause.match(p.re);
+        return m ? p.extract(m) : null;
+      }).find((v): v is string => Boolean(v));
 
-      if (remoteMatch && !hasExplicitProximal) {
-        observations.push({
-          kind: 'REMOTE_LANDMARK',
-          landmarkName: extractedLandmark,
-          canonicalEnglishName,
-          category,
-          remoteOffsetHint: remoteMatch,
-          evidenceSpan: clause,
-        });
-      } else if (hasExplicitProximal || matchedManeuvers.length > 0 || category !== 'OTHER') {
-        observations.push({
-          kind: 'PROXIMAL_LANDMARK',
-          landmarkName: extractedLandmark,
-          canonicalEnglishName,
-          category,
-          side: detectSide(clause),
-          evidenceSpan: clause,
-        });
+      const hasExplicitProximal = PROXIMAL_MARKERS_RE.test(clause);
+      clauseLandmark = extractLandmarkNameFromClause(clause);
+
+      if (clauseLandmark) {
+        lastLandmarkName = clauseLandmark;
+        const canonicalEnglishName = transliterateLandmarkNameToEnglish(clauseLandmark);
+        const category = inferCategory(clauseLandmark);
+
+        if (remoteMatch && !hasExplicitProximal) {
+          observations.push({
+            kind: 'REMOTE_LANDMARK',
+            landmarkName: clauseLandmark,
+            canonicalEnglishName,
+            category,
+            remoteOffsetHint: remoteMatch,
+            evidenceSpan: clause,
+          });
+        } else if (hasExplicitProximal || matchedManeuvers.length > 0 || category !== 'OTHER') {
+          observations.push({
+            kind: 'PROXIMAL_LANDMARK',
+            landmarkName: clauseLandmark,
+            canonicalEnglishName,
+            category,
+            side: detectSide(clause),
+            evidenceSpan: clause,
+          });
+        }
       }
     }
 
@@ -401,11 +625,33 @@ export function interpretDeterministic(rawTranscript: string): VoiceInterpretati
         maneuver: matchedManeuvers[0],
         landmarkRelation: relation ?? (lastLandmarkName ? 'AFTER' : null),
         linkedLandmarkName:
-          relation === 'NEXT_JUNCTION' ? null : (extractedLandmark ?? lastLandmarkName),
+          relation === 'NEXT_JUNCTION' ? null : (clauseLandmark ?? lastLandmarkName),
         targetJunctionHint: relation === 'NEXT_JUNCTION' ? 'next junction' : null,
         evidenceSpan: clause,
       });
     }
+  }
+
+  if (entranceClauses.length > 0) {
+    const combinedEntranceText = entranceClauses.join(' ');
+    const visuals = extractBuildingVisualAttributes(combinedEntranceText);
+    observations.unshift({
+      kind: 'BUILDING_ENTRANCE',
+      confirmed: true,
+      houseColour: visuals.houseColour,
+      gateColour: visuals.gateColour,
+      buildingType: visuals.buildingType,
+      floorsCount: visuals.floorsCount,
+      nearbyLandmark: visuals.nearbyLandmark,
+      landmarkRelation: visuals.landmarkRelation,
+      entranceSide: visuals.entranceSide,
+      entranceDescription: visuals.accessNote,
+      otherFeatures: visuals.otherFeatures,
+      originalObservation: transcript,
+      visualCues: visuals.visualCues,
+      accessNote: visuals.accessNote,
+      evidenceSpan: entranceClauses[0],
+    });
   }
 
   // If raw utterance contains multiple conflicting maneuvers across clauses without landmark context

@@ -51,6 +51,8 @@ function loadBaselineFixture(): BaselineFile {
 
 export async function resetAndReseedDemoDatabase(client: PoolClient): Promise<Record<string, number>> {
   const baseline = loadBaselineFixture();
+  // Acquire advisory lock to serialize reseed operations and avoid deadlocks
+  await client.query('SELECT pg_advisory_xact_lock(123456)');
 
   await client.query(`
     TRUNCATE TABLE

@@ -6,11 +6,25 @@ export type GuidancePhraseKind =
   | 'FUSED_LANDMARK_TURN'
   | 'LANDMARK_PASS'
   | 'ROUTE_TURN'
+  | 'IMMEDIATE_TURN'
+  | 'CONTINUE_STRAIGHT'
   | 'FINAL_APPROACH_ENTRANCE'
   | 'DESTINATION_ARRIVED'
   | 'CONFLICT_CAUTION'
   | 'OFF_ROUTE_REASSESS'
   | 'CONTRIBUTION_SAVED';
+
+export interface GuidanceVisualDetails {
+  houseColour?: string | null;
+  gateColour?: string | null;
+  buildingType?: string | null;
+  floorsCount?: number | null;
+  nearbyLandmark?: string | null;
+  landmarkRelation?: string | null;
+  side?: string | null;
+  otherFeatures?: string[];
+  unverified?: boolean;
+}
 
 export interface GuidanceRenderInput {
   kind: GuidancePhraseKind;
@@ -22,6 +36,92 @@ export interface GuidanceRenderInput {
   entranceDesc?: string | null;
   unitNote?: string | null;
   savedSummary?: string | null;
+  visualDetails?: GuidanceVisualDetails | null;
+}
+
+function sidePhrase(side: string | null | undefined, lang: SupportedVoiceLanguage): string {
+  const s = (side || '').toUpperCase();
+  if (s === 'LEFT') {
+    if (lang === 'ta') return 'இடது பக்கத்தில்';
+    if (lang === 'hi') return 'बाएं तरफ';
+    if (lang === 'tanglish') return 'left pakkam';
+    if (lang === 'hinglish') return 'left side';
+    return 'on the left';
+  }
+  if (s === 'RIGHT') {
+    if (lang === 'ta') return 'வலது பக்கத்தில்';
+    if (lang === 'hi') return 'दाएं तरफ';
+    if (lang === 'tanglish') return 'right pakkam';
+    if (lang === 'hinglish') return 'right side';
+    return 'on the right';
+  }
+  if (s === 'BACK') {
+    if (lang === 'ta') return 'பின்புறம்';
+    if (lang === 'hi') return 'पीछे की तरफ';
+    return 'at the rear';
+  }
+  if (s === 'FRONT') {
+    if (lang === 'ta') return 'முன்புறம்';
+    if (lang === 'hi') return 'सामने की तरफ';
+    return 'at the front';
+  }
+  return '';
+}
+
+function renderStructuredDestinationGuidance(
+  v: GuidanceVisualDetails,
+  lang: SupportedVoiceLanguage,
+  unit: string
+): string | null {
+  if (!v.houseColour && !v.gateColour && !v.buildingType && !v.floorsCount && !v.nearbyLandmark) {
+    return null;
+  }
+  const side = sidePhrase(v.side, lang);
+  const bType = v.buildingType || 'house';
+  const floors = v.floorsCount ? `${v.floorsCount}-storey ` : '';
+  const housePhrase = v.houseColour ? `${v.houseColour} ${floors}${bType}` : `${floors}${bType}`;
+  const gatePhrase = v.gateColour ? `${v.gateColour} gate` : '';
+  const extraFeature = v.otherFeatures && v.otherFeatures.length > 0 ? v.otherFeatures[0] : '';
+  const rel = (v.landmarkRelation || 'near').toLowerCase().replace('_', ' ');
+  const lmPhrase = v.nearbyLandmark ? `${rel} ${v.nearbyLandmark}` : '';
+  const lookForBits = [
+    housePhrase,
+    gatePhrase ? `with a ${gatePhrase}` : '',
+    extraFeature ? `and ${extraFeature}` : '',
+    lmPhrase,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+  const formattedLookFor = lookForBits
+    ? `${lookForBits[0].toUpperCase()}${lookForBits.slice(1)}`
+    : '';
+  const unverifiedNote = v.unverified
+    ? lang === 'ta'
+      ? ' (சரிபார்க்கப்படாத குறிப்பு).'
+      : lang === 'hi'
+        ? ' (असत्यापित नोट).'
+        : lang === 'tanglish'
+          ? ' (unverified note).'
+          : lang === 'hinglish'
+            ? ' (unverified note).'
+            : ' (unverified rider note).'
+    : '.';
+
+  if (lang === 'ta') {
+    return `உங்கள் இலக்கு முன்னால் ${side ? `${side} ` : ''}உள்ளது: ${formattedLookFor}${unverifiedNote}${unit}`;
+  }
+  if (lang === 'hi') {
+    return `आपकी मंज़िल आगे ${side ? `${side} ` : ''}है: ${formattedLookFor}${unverifiedNote}${unit}`;
+  }
+  if (lang === 'tanglish') {
+    return `Destination munnadi ${side ? `${side} ` : ''}irukku: ${formattedLookFor}${unverifiedNote}${unit}`;
+  }
+  if (lang === 'hinglish') {
+    return `Destination aage ${side ? `${side} ` : ''}hai: ${formattedLookFor}${unverifiedNote}${unit}`;
+  }
+
+  return `Your destination is ahead${side ? ` ${side}` : ''}. Look for a ${lookForBits}${unverifiedNote}${unit}`;
 }
 
 function formatLandmarkForLanguage(
@@ -114,9 +214,71 @@ export function renderMultilingualGuidance(input: GuidanceRenderInput): string {
       if (lang === 'hinglish') return `${dist}m mein ${road ? `${road} par ` : ''}${act}.`;
       return `In ${dist}m, ${act}${road ? ` onto ${road}` : ''}.`;
 
+    case 'IMMEDIATE_TURN':
+      if (lang === 'ta') {
+        return lm
+          ? `${lm} தாண்டி ${road ? `${road} வழியாக ` : ''}${act}.`
+          : `முன்னால் ${road ? `${road}-ல் ` : ''}${act}.`;
+      }
+      if (lang === 'hi') {
+        return lm
+          ? `${lm} के बाद ${road ? `${road} पर ` : ''}${act}।`
+          : `आगे ${road ? `${road} पर ` : ''}${act}।`;
+      }
+      if (lang === 'tanglish') {
+        return lm
+          ? `${lm} thaandi ${road ? `${road}-la ` : ''}${act}.`
+          : `Munnadi ${road ? `${road}-la ` : ''}${act}.`;
+      }
+      if (lang === 'hinglish') {
+        return lm
+          ? `${lm} ke baad ${road ? `${road} par ` : ''}${act}.`
+          : `Aage ${road ? `${road} par ` : ''}${act}.`;
+      }
+      return lm
+        ? `Pass ${lm} and ${act} ahead${road ? ` onto ${road}` : ''}.`
+        : `${act.charAt(0).toUpperCase()}${act.slice(1)} ahead${road ? ` onto ${road}` : ''}.`;
+
+    case 'CONTINUE_STRAIGHT': {
+      const hasDist = typeof input.distanceM === 'number' && Number.isFinite(input.distanceM) && input.distanceM >= 15;
+      const straightDist = hasDist ? Math.max(15, Math.round(input.distanceM!)) : null;
+      if (lang === 'ta') {
+        if (lm) return `${lm} தாண்டி ${road ? `${road}-ல் ` : ''}நேராக செல்லவும்.`;
+        if (road && straightDist) return `${road} வழியாக ${straightDist} மீட்டர் நேராக செல்லவும்.`;
+        if (road) return `${road} வழியாக நேராக செல்லவும்.`;
+        return `நேராக செல்லுங்கள். நீங்கள் சரியான பாதையில் உள்ளீர்கள்.`;
+      }
+      if (lang === 'hi') {
+        if (lm) return `${lm} के आगे ${road ? `${road} पर ` : ''}सीधे चलते रहें।`;
+        if (road && straightDist) return `${road} पर ${straightDist} मीटर तक सीधे चलें।`;
+        if (road) return `${road} पर सीधे चलते रहें।`;
+        return `सीधे चलते रहें। आप सही रास्ते पर हैं।`;
+      }
+      if (lang === 'tanglish') {
+        if (lm) return `${lm} thaandi ${road ? `${road}-la ` : ''}straight ponga.`;
+        if (road && straightDist) return `${road}-la ${straightDist}m straight ponga.`;
+        if (road) return `${road}-la straight ponga.`;
+        return `Straight ponga. Correct route-la irukkeenga.`;
+      }
+      if (lang === 'hinglish') {
+        if (lm) return `${lm} ke aage ${road ? `${road} par ` : ''}seedhe chalte rahein.`;
+        if (road && straightDist) return `${road} par ${straightDist}m seedhe jaayein.`;
+        if (road) return `${road} par seedhe chalte rahein.`;
+        return `Seedhe jaayein. Aap sahi route par hain.`;
+      }
+      if (lm) return `Continue straight past ${lm}${road ? ` along ${road}` : ''}.`;
+      if (road && straightDist) return `Continue straight along ${road} for ${straightDist} metres.`;
+      if (road) return `Continue straight along ${road}.`;
+      return `Keep going straight. You're on the correct route.`;
+    }
+
     case 'FINAL_APPROACH_ENTRANCE': {
-      const desc = input.entranceDesc || 'verified building entrance';
       const unit = input.unitNote ? ` ${input.unitNote}.` : '';
+      if (input.visualDetails) {
+        const structured = renderStructuredDestinationGuidance(input.visualDetails, lang, unit);
+        if (structured) return structured;
+      }
+      const desc = input.entranceDesc || 'verified building entrance';
       if (lang === 'ta') return `இலக்கு அருகில் உள்ளது. நுழைவாயில் குறிப்பு: ${desc}.${unit}`;
       if (lang === 'hi') return `मंज़िल पास है। प्रवेश द्वार संकेत: ${desc}।${unit}`;
       if (lang === 'tanglish') return `Destination kitta vandhachu. Entrance: ${desc}.${unit}`;
@@ -131,12 +293,29 @@ export function renderMultilingualGuidance(input: GuidanceRenderInput): string {
       if (lang === 'hinglish') return `Aap destination par pahunch gaye hain.`;
       return `You have arrived at the destination.`;
 
-    case 'CONFLICT_CAUTION':
-      if (lang === 'ta') return `எச்சரிக்கை: முரண்பட்ட முகவரி தகவல் உள்ளது. நேரில் சரிபார்க்கவும்.`;
-      if (lang === 'hi') return `सावधानी: इस स्थान के बारे में परस्पर विरोधी जानकारी है, कृपया सामने देखकर पुष्टि करें।`;
-      if (lang === 'tanglish') return `Caution: indha place pathi conflicting note irukku, check pannikonga.`;
-      if (lang === 'hinglish') return `Dhyan dein: yahan conflicting observation hai, khud verify karein.`;
-      return `Caution: conflicting rider observations exist for this cue. Verify visually.`;
+    case 'CONFLICT_CAUTION': {
+      const targetName =
+        lm || formatLandmarkForLanguage(input.landmarkName, lang) || (
+          lang === 'ta'
+            ? 'அருகிலுள்ள அடையாளம்'
+            : lang === 'hi'
+              ? 'नज़दीकी लैंडमार्क'
+              : 'nearest landmark'
+        );
+      if (lang === 'ta') {
+        return `முரண்பட்ட அடையாளம்: ${targetName}. நேரில் பார்த்து சரிபார்க்கவும்.`;
+      }
+      if (lang === 'hi') {
+        return `परस्पर विरोधी लैंडमार्क: ${targetName}। कृपया सामने देखकर जांचें।`;
+      }
+      if (lang === 'tanglish') {
+        return `Conflicting landmark: ${targetName}. Neril paarthu check pannunga.`;
+      }
+      if (lang === 'hinglish') {
+        return `Conflicting landmark: ${targetName}. Samne dekh kar verify karein.`;
+      }
+      return `Conflicting landmark: ${targetName}. Please check visually.`;
+    }
 
     case 'OFF_ROUTE_REASSESS':
       if (lang === 'ta') return `பாதையில் இருந்து விலகியுள்ளீர்கள். பாதை மறுபரிசீலனை செய்யப்படுகிறது.`;
@@ -154,4 +333,57 @@ export function renderMultilingualGuidance(input: GuidanceRenderInput): string {
       return `Saved safely: ${summary}`;
     }
   }
+}
+
+/**
+ * Generates a live, position-consistent navigation instruction directly from current route state,
+ * shared across the map HUD banner, straight-road fallback, and voice Repeat command.
+ */
+export function describeCurrentNavigationInstruction(params: {
+  orderStatus?: string | null;
+  navState?: 'ON_ROUTE' | 'OFF_ROUTE' | null;
+  safetyState?: 'MOVING' | 'STOPPED_IN_TRAFFIC' | 'SAFELY_PARKED' | null;
+  lang: SupportedVoiceLanguage;
+  upcomingTurn: {
+    actionType: string;
+    toRoadName: string;
+    distanceToManeuverM: number;
+  } | null;
+  roadName?: string | null;
+  remainingRouteM?: number | null;
+  observedEntranceDesc?: string | null;
+}): string {
+  const { lang } = params;
+  if (params.navState === 'OFF_ROUTE') {
+    return renderMultilingualGuidance({ kind: 'OFF_ROUTE_REASSESS', lang });
+  }
+  if (params.orderStatus === 'DESTINATION_ARRIVED') {
+    const arrived = renderMultilingualGuidance({ kind: 'DESTINATION_ARRIVED', lang });
+    return params.observedEntranceDesc ? `${arrived} ${params.observedEntranceDesc}` : arrived;
+  }
+  if (params.upcomingTurn) {
+    const dist = Math.max(1, Math.round(params.upcomingTurn.distanceToManeuverM));
+    if (dist <= 20) {
+      return renderMultilingualGuidance({
+        kind: 'IMMEDIATE_TURN',
+        lang,
+        actionType: params.upcomingTurn.actionType,
+        roadName: params.upcomingTurn.toRoadName,
+        distanceM: dist,
+      });
+    }
+    return renderMultilingualGuidance({
+      kind: 'ROUTE_TURN',
+      lang,
+      actionType: params.upcomingTurn.actionType,
+      roadName: params.upcomingTurn.toRoadName,
+      distanceM: dist,
+    });
+  }
+  return renderMultilingualGuidance({
+    kind: 'CONTINUE_STRAIGHT',
+    lang,
+    roadName: params.roadName,
+    distanceM: params.remainingRouteM,
+  });
 }

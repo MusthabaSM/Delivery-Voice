@@ -1,17 +1,21 @@
 'use client';
 
 import {
+  memo,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type MutableRefObject,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { ArrowUp, CornerDownLeft, CornerDownRight, MapPinCheckInside } from 'lucide-react';
+import { useAnimationActive } from '@/lib/perf/use-animation-visibility';
 
 const WORLD_W = 1440;
 const WORLD_H = 560;
 const LENS_ZOOM = 1.38;
+const INITIAL_ANIM_U = 0.38;
 
 interface RouteWaypoint {
   x: number;
@@ -80,6 +84,16 @@ function sampleRouteAt(u: number): { x: number; y: number; angleDeg: number } {
   return { x: last.x, y: last.y, angleDeg: -45 };
 }
 
+function computePeerScootersAt(u: number): Array<{ x: number; y: number; angleDeg: number }> {
+  return [
+    { x: ((u * 1.45 + 0.12) % 1) * (WORLD_W + 180) - 90, y: 95, angleDeg: 0 },
+    { x: 620, y: ((u * 1.75 + 0.45) % 1) * (WORLD_H + 100) - 50, angleDeg: 90 },
+    { x: 290, y: ((u * 1.55 + 0.18) % 1) * (WORLD_H + 100) - 50, angleDeg: 90 },
+    { x: WORLD_W + 90 - ((u * 1.3 + 0.25) % 1) * (WORLD_W + 180), y: 355, angleDeg: 180 },
+    { x: 1170, y: WORLD_H + 50 - ((u * 1.65 + 0.65) % 1) * (WORLD_H + 100), angleDeg: -90 },
+  ];
+}
+
 type GuidanceKind = 'straight' | 'right' | 'left' | 'arrived';
 
 interface GuidanceStep {
@@ -89,37 +103,38 @@ interface GuidanceStep {
   voiceLabel: string;
 }
 
-function getGuidanceForProgress(u: number): GuidanceStep {
-  if (u < 0.27) {
-    return {
-      kind: 'straight',
-      instruction: 'Follow main lane east',
-      landmarkBadge: 'Pickup confirmed',
-      voiceLabel: 'Departing pickup point',
-    };
-  }
-  if (u < 0.54) {
-    return {
-      kind: 'right',
-      instruction: 'Turn right past Corner Pharmacy',
-      landmarkBadge: 'Shared landmark',
-      voiceLabel: 'Right turn ahead',
-    };
-  }
-  if (u < 0.79) {
-    return {
-      kind: 'left',
-      instruction: 'Turn left after Main Gate',
-      landmarkBadge: 'Verified turn cue',
-      voiceLabel: 'Passing gate landmark',
-    };
-  }
-  return {
+const GUIDANCE_STEPS: readonly GuidanceStep[] = [
+  {
+    kind: 'straight',
+    instruction: 'Follow main lane east',
+    landmarkBadge: 'Pickup confirmed',
+    voiceLabel: 'Departing pickup point',
+  },
+  {
+    kind: 'right',
+    instruction: 'Turn right past Corner Pharmacy',
+    landmarkBadge: 'Shared landmark',
+    voiceLabel: 'Right turn ahead',
+  },
+  {
+    kind: 'left',
+    instruction: 'Turn left after Main Gate',
+    landmarkBadge: 'Verified turn cue',
+    voiceLabel: 'Passing gate landmark',
+  },
+  {
     kind: 'arrived',
     instruction: 'Use Side Gate entrance on left',
     landmarkBadge: 'Entrance verified',
     voiceLabel: 'Customer entrance reached',
-  };
+  },
+];
+
+function getGuidanceStageForProgress(u: number): 0 | 1 | 2 | 3 {
+  if (u < 0.27) return 0;
+  if (u < 0.54) return 1;
+  if (u < 0.79) return 2;
+  return 3;
 }
 
 function GuidanceIcon({ kind }: { kind: GuidanceKind }) {
@@ -141,12 +156,20 @@ interface ScooterSpriteProps {
   angleDeg: number;
   primary?: boolean;
   enriched?: boolean;
+  groupRef?: (el: SVGGElement | null) => void;
 }
 
 /**
  * Top-down universal delivery scooter silhouette (front facing +X at angleDeg=0).
  */
-function DeliveryScooter({ x, y, angleDeg, primary = false, enriched = false }: ScooterSpriteProps) {
+const DeliveryScooter = memo(function DeliveryScooter({
+  x,
+  y,
+  angleDeg,
+  primary = false,
+  enriched = false,
+  groupRef,
+}: ScooterSpriteProps) {
   const boxFill = primary
     ? enriched
       ? '#2563EB'
@@ -159,7 +182,11 @@ function DeliveryScooter({ x, y, angleDeg, primary = false, enriched = false }: 
   const opacity = primary ? 1 : enriched ? 0.92 : 0.65;
 
   return (
-    <g transform={`translate(${x}, ${y}) rotate(${angleDeg})`} opacity={opacity}>
+    <g
+      ref={groupRef}
+      transform={`translate(${x.toFixed(1)}, ${y.toFixed(1)}) rotate(${angleDeg.toFixed(1)})`}
+      opacity={opacity}
+    >
       {primary && enriched && (
         <>
           <circle r="22" fill="#2563EB" opacity="0.12" />
@@ -187,7 +214,7 @@ function DeliveryScooter({ x, y, angleDeg, primary = false, enriched = false }: 
       <circle cx="12.5" cy="0" r="1.4" fill={primary && enriched ? '#93C5FD' : '#E2E8F0'} />
     </g>
   );
-}
+});
 
 const CITY_BUILDINGS = [
   // Far-left & left backdrop blocks
@@ -233,14 +260,14 @@ const CITY_BUILDINGS = [
   { x: 1196, y: 382, w: 114, h: 68 },
 ];
 
-interface CityWorldLayerProps {
-  enriched: boolean;
-  heroScooter: { x: number; y: number; angleDeg: number };
-  peerScooters: Array<{ x: number; y: number; angleDeg: number }>;
-  pulsePhase: number;
-}
+const INITIAL_HERO = sampleRouteAt(INITIAL_ANIM_U);
+const INITIAL_PEERS = computePeerScootersAt(INITIAL_ANIM_U);
 
-function CityWorldLayer({ enriched, heroScooter, peerScooters, pulsePhase }: CityWorldLayerProps) {
+/**
+ * Memoized city streets, buildings, parks, and fixed landmark pins.
+ * Never re-renders during the 60 Hz animation loop.
+ */
+const StaticCityBackdrop = memo(function StaticCityBackdrop({ enriched }: { enriched: boolean }) {
   const roadMainStroke = enriched ? '#FFFFFF' : '#E2E8F0';
   const roadEdgeStroke = enriched ? '#CBD5E1' : '#E2E8F0';
   const blockFill = enriched ? '#FFFFFF' : '#F1F5F9';
@@ -347,7 +374,7 @@ function CityWorldLayer({ enriched, heroScooter, peerScooters, pulsePhase }: Cit
         ))}
       </g>
 
-      {/* Route Polyline: subtle dashed baseline outside, crisp blue route inside lens */}
+      {/* Static Route Casings & Solid Blue Core */}
       {!enriched ? (
         <path
           d={ACTIVE_ROUTE_D}
@@ -377,17 +404,6 @@ function CityWorldLayer({ enriched, heroScooter, peerScooters, pulsePhase }: Cit
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-          <path
-            d={ACTIVE_ROUTE_D}
-            fill="none"
-            stroke="#FFFFFF"
-            strokeWidth="1.6"
-            strokeDasharray="5 9"
-            strokeDashoffset={-pulsePhase * 56}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            opacity="0.85"
-          />
         </g>
       )}
 
@@ -399,7 +415,6 @@ function CityWorldLayer({ enriched, heroScooter, peerScooters, pulsePhase }: Cit
         </g>
       ) : (
         <g>
-          {/* Pickup Point */}
           <g transform="translate(785, 225)">
             <circle r="10" fill="#0F172A" opacity="0.12" />
             <circle r="6.5" fill="#0F172A" stroke="#FFFFFF" strokeWidth="2" />
@@ -419,7 +434,6 @@ function CityWorldLayer({ enriched, heroScooter, peerScooters, pulsePhase }: Cit
             </g>
           </g>
 
-          {/* Shared Landmark 1: Corner Pharmacy */}
           <g transform="translate(952, 200)">
             <circle r="11" fill="#0D9488" opacity="0.18" />
             <circle r="6" fill="#0D9488" stroke="#FFFFFF" strokeWidth="1.8" />
@@ -439,7 +453,6 @@ function CityWorldLayer({ enriched, heroScooter, peerScooters, pulsePhase }: Cit
             </g>
           </g>
 
-          {/* Shared Landmark 2: Main Gate */}
           <g transform="translate(998, 302)">
             <circle r="10" fill="#0D9488" opacity="0.18" />
             <circle r="5.5" fill="#0D9488" stroke="#FFFFFF" strokeWidth="1.8" />
@@ -459,9 +472,7 @@ function CityWorldLayer({ enriched, heroScooter, peerScooters, pulsePhase }: Cit
             </g>
           </g>
 
-          {/* Customer Entrance Pin */}
           <g transform="translate(1156, 336)">
-            <circle r={11 + Math.sin(pulsePhase * Math.PI * 2) * 3} fill="#0D9488" opacity="0.2" />
             <circle r="6.5" fill="#0D9488" stroke="#FFFFFF" strokeWidth="2" />
             <g transform="translate(-42, -29)">
               <rect width="84" height="17" rx="8.5" fill="#0D9488" />
@@ -480,28 +491,76 @@ function CityWorldLayer({ enriched, heroScooter, peerScooters, pulsePhase }: Cit
           </g>
         </g>
       )}
-
-      {/* Peer Delivery Scooters across left and right corridors */}
-      {peerScooters.map((sc, idx) => (
-        <DeliveryScooter key={idx} x={sc.x} y={sc.y} angleDeg={sc.angleDeg} enriched={enriched} />
-      ))}
-
-      {/* Active Hero Delivery Scooter */}
-      <DeliveryScooter
-        x={heroScooter.x}
-        y={heroScooter.y}
-        angleDeg={heroScooter.angleDeg}
-        primary
-        enriched={enriched}
-      />
     </g>
+  );
+});
+
+function setScooterGroupTransform(
+  el: SVGGElement | null,
+  pos: { x: number; y: number; angleDeg: number }
+) {
+  if (!el) return;
+  el.setAttribute(
+    'transform',
+    `translate(${pos.x.toFixed(1)}, ${pos.y.toFixed(1)}) rotate(${pos.angleDeg.toFixed(1)})`
   );
 }
 
-export function DeliveryPhoneLensMap() {
+interface DynamicScootersLayerProps {
+  enriched: boolean;
+  peerRefs: MutableRefObject<Array<SVGGElement | null>>;
+  heroRef: MutableRefObject<SVGGElement | null>;
+}
+
+const DynamicScootersLayer = memo(function DynamicScootersLayer({
+  enriched,
+  peerRefs,
+  heroRef,
+}: DynamicScootersLayerProps) {
+  return (
+    <g>
+      {INITIAL_PEERS.map((sc, idx) => (
+        <DeliveryScooter
+          key={idx}
+          x={sc.x}
+          y={sc.y}
+          angleDeg={sc.angleDeg}
+          enriched={enriched}
+          groupRef={(el) => {
+            peerRefs.current[idx] = el;
+          }}
+        />
+      ))}
+      <DeliveryScooter
+        x={INITIAL_HERO.x}
+        y={INITIAL_HERO.y}
+        angleDeg={INITIAL_HERO.angleDeg}
+        primary
+        enriched={enriched}
+        groupRef={(el) => {
+          heroRef.current = el;
+        }}
+      />
+    </g>
+  );
+});
+
+const BASE_WAVE = [0.45, 0.85, 1, 0.72, 0.4] as const;
+
+function DeliveryPhoneLensMapInner() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const slotRef = useRef<HTMLDivElement | null>(null);
   const screenRef = useRef<HTMLDivElement | null>(null);
+  const phoneMoverRef = useRef<HTMLDivElement | null>(null);
+  const lensSvgRef = useRef<SVGSVGElement | null>(null);
+  const lensDashPathRef = useRef<SVGPathElement | null>(null);
+  const customerHaloRef = useRef<SVGCircleElement | null>(null);
+
+  const outerPeerRefs = useRef<Array<SVGGElement | null>>([]);
+  const outerHeroRef = useRef<SVGGElement | null>(null);
+  const innerPeerRefs = useRef<Array<SVGGElement | null>>([]);
+  const innerHeroRef = useRef<SVGGElement | null>(null);
+  const waveBarRefs = useRef<Array<HTMLSpanElement | null>>([]);
 
   const [metrics, setMetrics] = useState({
     w: 1366,
@@ -517,14 +576,25 @@ export function DeliveryPhoneLensMap() {
   metricsRef.current = metrics;
 
   const [reducedMotion, setReducedMotion] = useState(false);
-  const [animTime, setAnimTime] = useState(0.38);
+  const reducedMotionRef = useRef(false);
+  reducedMotionRef.current = reducedMotion;
+
+  const [guidanceStage, setGuidanceStage] = useState<0 | 1 | 2 | 3>(() =>
+    getGuidanceStageForProgress(INITIAL_ANIM_U)
+  );
+  const guidanceStageRef = useRef<0 | 1 | 2 | 3>(guidanceStage);
+
+  const accumulatedSecRef = useRef(0);
+  const currentURef = useRef(INITIAL_ANIM_U);
+  const isAnimActive = useAnimationActive(containerRef, '200px 0px');
+  const isAnimActiveRef = useRef(isAnimActive);
+  isAnimActiveRef.current = isAnimActive;
 
   const pointerOffsetRef = useRef<{ active: boolean; targetX: number; targetY: number }>({
     active: false,
     targetX: 0,
     targetY: 0,
   });
-  const [lensOffset, setLensOffset] = useState({ x: 0, y: 0 });
   const lensOffsetRef = useRef({ x: 0, y: 0 });
 
   useEffect(() => {
@@ -536,6 +606,7 @@ export function DeliveryPhoneLensMap() {
   }, []);
 
   useEffect(() => {
+    let rafResize = 0;
     const measure = () => {
       const c = containerRef.current;
       const slot = slotRef.current;
@@ -545,7 +616,7 @@ export function DeliveryPhoneLensMap() {
       const sr = slot.getBoundingClientRect();
       const vr = scr.getBoundingClientRect();
       if (cr.width > 0 && cr.height > 0 && sr.width > 0 && vr.width > 0) {
-        setMetrics({
+        const next = {
           w: cr.width,
           h: cr.height,
           cx0: sr.left + sr.width / 2 - cr.left,
@@ -554,15 +625,34 @@ export function DeliveryPhoneLensMap() {
           slotH: sr.height,
           sw: vr.width,
           sh: vr.height,
-        });
+        };
+        setMetrics((prev) =>
+          Math.abs(prev.w - next.w) < 1 &&
+          Math.abs(prev.h - next.h) < 1 &&
+          Math.abs(prev.cx0 - next.cx0) < 1 &&
+          Math.abs(prev.cy0 - next.cy0) < 1 &&
+          Math.abs(prev.slotW - next.slotW) < 1
+            ? prev
+            : next
+        );
       }
     };
+    const scheduleMeasure = () => {
+      if (rafResize) return;
+      rafResize = requestAnimationFrame(() => {
+        rafResize = 0;
+        measure();
+      });
+    };
     measure();
-    const ro = new ResizeObserver(measure);
+    const ro = new ResizeObserver(scheduleMeasure);
     if (containerRef.current) ro.observe(containerRef.current);
     if (slotRef.current) ro.observe(slotRef.current);
     if (screenRef.current) ro.observe(screenRef.current);
-    return () => ro.disconnect();
+    return () => {
+      if (rafResize) cancelAnimationFrame(rafResize);
+      ro.disconnect();
+    };
   }, []);
 
   // Derive shared camera projection for outer map + inner magnified lens
@@ -573,16 +663,100 @@ export function DeliveryPhoneLensMap() {
   const anchorWorldX = isDesktopSplit ? WORLD_W / 2 : 970;
   const anchorWorldY = isDesktopSplit ? WORLD_H / 2 : 210;
 
+  const bgViewBox = useMemo(() => {
+    const bgViewW = metrics.w / worldScale;
+    const bgViewH = metrics.h / worldScale;
+    return `${anchorWorldX - bgViewW / 2} ${anchorWorldY - bgViewH / 2} ${bgViewW} ${bgViewH}`;
+  }, [metrics.w, metrics.h, worldScale, anchorWorldX, anchorWorldY]);
+
+  const initialLensViewBox = useMemo(() => {
+    const off = lensOffsetRef.current;
+    const screenPxX = metrics.cx0 + off.x;
+    const screenPxY = metrics.cy0 + off.y;
+    const focusWorldX = anchorWorldX + (screenPxX - metrics.w / 2) / worldScale;
+    const focusWorldY = anchorWorldY + (screenPxY - metrics.h / 2) / worldScale;
+    const lensViewW = metrics.sw / (worldScale * LENS_ZOOM);
+    const lensViewH = metrics.sh / (worldScale * LENS_ZOOM);
+    return `${focusWorldX - lensViewW / 2} ${focusWorldY - lensViewH / 2} ${lensViewW} ${lensViewH}`;
+  }, [metrics.cx0, metrics.cy0, metrics.w, metrics.h, metrics.sw, metrics.sh, worldScale, anchorWorldX, anchorWorldY]);
+
+  // Direct DOM/SVG animation loop: zero per-frame React setState calls
   useEffect(() => {
-    if (reducedMotion) return;
+    if (reducedMotion || !isAnimActive) return;
     let rafId = 0;
-    let startTs = 0;
+    let lastTs = 0;
+
+    const applyLensTransform = (nx: number, ny: number) => {
+      const m = metricsRef.current;
+      const desktop = m.w >= 768;
+      const scaleK = desktop
+        ? Math.max(m.w / WORLD_W, m.h / WORLD_H)
+        : Math.max(m.w / 620, m.h / 620);
+      const ax = desktop ? WORLD_W / 2 : 970;
+      const ay = desktop ? WORLD_H / 2 : 210;
+
+      if (phoneMoverRef.current) {
+        phoneMoverRef.current.style.transform = `translate3d(${nx.toFixed(1)}px, ${ny.toFixed(1)}px, 0)`;
+      }
+      if (lensSvgRef.current) {
+        const screenPxX = m.cx0 + nx;
+        const screenPxY = m.cy0 + ny;
+        const focusWorldX = ax + (screenPxX - m.w / 2) / scaleK;
+        const focusWorldY = ay + (screenPxY - m.h / 2) / scaleK;
+        const lensViewW = m.sw / (scaleK * LENS_ZOOM);
+        const lensViewH = m.sh / (scaleK * LENS_ZOOM);
+        lensSvgRef.current.setAttribute(
+          'viewBox',
+          `${(focusWorldX - lensViewW / 2).toFixed(2)} ${(focusWorldY - lensViewH / 2).toFixed(2)} ${lensViewW.toFixed(2)} ${lensViewH.toFixed(2)}`
+        );
+      }
+    };
 
     const tick = (now: number) => {
-      if (!startTs) startTs = now;
-      const elapsedSec = (now - startTs) / 1000;
-      const nextU = (0.38 + elapsedSec / 18) % 1;
-      setAnimTime(nextU);
+      if (lastTs) {
+        // Clamp delta so pauses/tab-switches preserve seamless progress without jumps
+        const dtSec = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
+        accumulatedSecRef.current += dtSec;
+      }
+      lastTs = now;
+
+      const nextU = (INITIAL_ANIM_U + accumulatedSecRef.current / 18) % 1;
+      currentURef.current = nextU;
+
+      // Update React state ONLY when entering a new discrete guidance step (~4× per 18s cycle)
+      const nextStage = getGuidanceStageForProgress(nextU);
+      if (nextStage !== guidanceStageRef.current) {
+        guidanceStageRef.current = nextStage;
+        setGuidanceStage(nextStage);
+      }
+
+      const activePos = sampleRouteAt(nextU);
+      setScooterGroupTransform(outerHeroRef.current, activePos);
+      setScooterGroupTransform(innerHeroRef.current, activePos);
+
+      const peers = computePeerScootersAt(nextU);
+      for (let i = 0; i < peers.length; i++) {
+        setScooterGroupTransform(outerPeerRefs.current[i] ?? null, peers[i]);
+        setScooterGroupTransform(innerPeerRefs.current[i] ?? null, peers[i]);
+      }
+
+      if (lensDashPathRef.current) {
+        lensDashPathRef.current.style.strokeDashoffset = (-nextU * 56).toFixed(1);
+      }
+      if (customerHaloRef.current) {
+        customerHaloRef.current.setAttribute(
+          'r',
+          (11 + Math.sin(nextU * Math.PI * 2) * 3).toFixed(2)
+        );
+      }
+
+      for (let i = 0; i < BASE_WAVE.length; i++) {
+        const bar = waveBarRefs.current[i];
+        if (!bar) continue;
+        const wave = 0.55 + 0.45 * Math.sin(nextU * Math.PI * 26 + i * 1.35);
+        const hRatio = Math.max(0.24, Math.min(1, BASE_WAVE[i] * 0.45 + wave * 0.55));
+        bar.style.transform = `scaleY(${hRatio.toFixed(3)})`;
+      }
 
       const m = metricsRef.current;
       const desktop = m.w >= 768;
@@ -596,7 +770,6 @@ export function DeliveryPhoneLensMap() {
       const restWorldX = ax + (m.cx0 - m.w / 2) / scaleK;
       const restWorldY = ay + (m.cy0 - m.h / 2) / scaleK;
 
-      const activePos = sampleRouteAt(nextU);
       const maxDx = Math.min(125, Math.max(16, (m.slotW - (m.sw + 24)) / 2));
       const maxDy = Math.min(28, Math.max(10, (m.slotH - (m.sh + 24)) / 2));
 
@@ -611,7 +784,7 @@ export function DeliveryPhoneLensMap() {
       const ny = cur.y + (destY - cur.y) * 0.08;
       if (Math.abs(nx - cur.x) > 0.05 || Math.abs(ny - cur.y) > 0.05) {
         lensOffsetRef.current = { x: nx, y: ny };
-        setLensOffset({ x: nx, y: ny });
+        applyLensTransform(nx, ny);
       }
 
       rafId = requestAnimationFrame(tick);
@@ -619,9 +792,10 @@ export function DeliveryPhoneLensMap() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [reducedMotion]);
+  }, [reducedMotion, isAnimActive]);
 
   const updatePointerTarget = (e: ReactPointerEvent<HTMLElement>) => {
+    if (!isAnimActiveRef.current) return;
     const slot = slotRef.current;
     if (!slot) return;
     const sr = slot.getBoundingClientRect();
@@ -636,9 +810,11 @@ export function DeliveryPhoneLensMap() {
     const ty = normY * maxDy;
 
     pointerOffsetRef.current = { active: true, targetX: tx, targetY: ty };
-    if (reducedMotion) {
+    if (reducedMotionRef.current) {
       lensOffsetRef.current = { x: tx, y: ty };
-      setLensOffset({ x: tx, y: ty });
+      if (phoneMoverRef.current) {
+        phoneMoverRef.current.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0)`;
+      }
     }
   };
 
@@ -646,47 +822,7 @@ export function DeliveryPhoneLensMap() {
     pointerOffsetRef.current.active = false;
   };
 
-  const heroScooter = useMemo(() => sampleRouteAt(animTime), [animTime]);
-
-  const peerScooters = useMemo(
-    () => [
-      // Eastbound across North Ave (visible on left text backdrop & above phone)
-      { x: ((animTime * 1.45 + 0.12) % 1) * (WORLD_W + 180) - 90, y: 95, angleDeg: 0 },
-      // Southbound on Center Corridor (between text and phone)
-      { x: 620, y: ((animTime * 1.75 + 0.45) % 1) * (WORLD_H + 100) - 50, angleDeg: 90 },
-      // Southbound on West Avenue (left-side backdrop)
-      { x: 290, y: ((animTime * 1.55 + 0.18) % 1) * (WORLD_H + 100) - 50, angleDeg: 90 },
-      // Westbound across South Lane (exits right phone lens into left backdrop)
-      { x: WORLD_W + 90 - ((animTime * 1.3 + 0.25) % 1) * (WORLD_W + 180), y: 355, angleDeg: 180 },
-      // Northbound along East Avenue
-      { x: 1170, y: WORLD_H + 50 - ((animTime * 1.65 + 0.65) % 1) * (WORLD_H + 100), angleDeg: -90 },
-    ],
-    [animTime]
-  );
-
-  // Outer full-bleed SVG viewBox exact-matched to pixel container aspect ratio
-  const bgViewW = metrics.w / worldScale;
-  const bgViewH = metrics.h / worldScale;
-  const bgViewBox = `${anchorWorldX - bgViewW / 2} ${anchorWorldY - bgViewH / 2} ${bgViewW} ${bgViewH}`;
-
-  // Inner phone-lens SVG viewBox exact-matched to live pixel center (cx0 + lx, cy0 + ly)
-  const screenPxX = metrics.cx0 + lensOffset.x;
-  const screenPxY = metrics.cy0 + lensOffset.y;
-  const focusWorldX = anchorWorldX + (screenPxX - metrics.w / 2) / worldScale;
-  const focusWorldY = anchorWorldY + (screenPxY - metrics.h / 2) / worldScale;
-  const lensViewW = metrics.sw / (worldScale * LENS_ZOOM);
-  const lensViewH = metrics.sh / (worldScale * LENS_ZOOM);
-  const lensViewBox = `${focusWorldX - lensViewW / 2} ${focusWorldY - lensViewH / 2} ${lensViewW} ${lensViewH}`;
-
-  const guidance = getGuidanceForProgress(animTime);
-  const waveHeights = useMemo(() => {
-    const base = [0.45, 0.85, 1, 0.72, 0.4];
-    if (reducedMotion) return base;
-    return base.map((b, idx) => {
-      const wave = 0.55 + 0.45 * Math.sin(animTime * Math.PI * 26 + idx * 1.35);
-      return Math.max(0.24, Math.min(1, b * 0.45 + wave * 0.55));
-    });
-  }, [animTime, reducedMotion]);
+  const guidance = GUIDANCE_STEPS[guidanceStage];
 
   return (
     <section
@@ -704,12 +840,8 @@ export function DeliveryPhoneLensMap() {
         className="pointer-events-none absolute inset-0 h-full w-full"
         aria-hidden="true"
       >
-        <CityWorldLayer
-          enriched={false}
-          heroScooter={heroScooter}
-          peerScooters={peerScooters}
-          pulsePhase={animTime}
-        />
+        <StaticCityBackdrop enriched={false} />
+        <DynamicScootersLayer enriched={false} peerRefs={outerPeerRefs} heroRef={outerHeroRef} />
       </svg>
 
       {/* Subtle directional gradient behind text for readability while keeping map visible */}
@@ -731,7 +863,7 @@ export function DeliveryPhoneLensMap() {
       />
 
       {/* Split Layout Foreground: 40% Left Headline & Copy + 60% Right Interactive Phone Lens */}
-      <div className="relative z-10 flex h-full w-full flex-col justify-center gap-6 px-5 pt-7 pb-6 sm:px-8 md:flex-row md:items-center md:gap-4 md:py-6 lg:px-14 xl:px-20">
+      <div className="relative z-10 flex h-full w-full flex-col justify-center gap-6 px-5 pt-13 pb-6 sm:px-8 sm:pt-14 md:flex-row md:items-center md:gap-4 md:py-6 lg:px-14 xl:px-20">
         {/* Left Column (~40%): Left-aligned Headline & Description */}
         <div className="w-full text-left md:w-[40%] md:shrink-0">
           <h1 className="text-[2rem] font-extrabold tracking-tight leading-[1.1] text-dv-text sm:text-4xl lg:text-[2.5rem] xl:text-5xl">
@@ -748,12 +880,7 @@ export function DeliveryPhoneLensMap() {
           ref={slotRef}
           className="relative flex w-full items-center justify-center md:h-full md:w-[60%]"
         >
-          <div
-            className="pointer-events-none"
-            style={{
-              transform: `translate(${lensOffset.x.toFixed(1)}px, ${lensOffset.y.toFixed(1)}px)`,
-            }}
-          >
+          <div ref={phoneMoverRef} className="pointer-events-none">
             {/* Minimal Phone Bezel */}
             <div className="relative rounded-[32px] bg-dv-text p-[6px] ring-1 ring-dv-text/15">
               {/* Magnified Phone Screen Viewport */}
@@ -762,17 +889,34 @@ export function DeliveryPhoneLensMap() {
                 className="relative h-[328px] w-[238px] sm:h-[364px] sm:w-[264px] lg:h-[396px] lg:w-[286px] overflow-hidden rounded-[26px] bg-slate-100"
               >
                 <svg
-                  viewBox={lensViewBox}
+                  ref={lensSvgRef}
+                  viewBox={initialLensViewBox}
                   preserveAspectRatio="none"
                   className="absolute inset-0 h-full w-full"
                   aria-hidden="true"
                 >
-                  <CityWorldLayer
-                    enriched
-                    heroScooter={heroScooter}
-                    peerScooters={peerScooters}
-                    pulsePhase={animTime}
+                  <StaticCityBackdrop enriched />
+                  <path
+                    ref={lensDashPathRef}
+                    d={ACTIVE_ROUTE_D}
+                    fill="none"
+                    stroke="#FFFFFF"
+                    strokeWidth="1.6"
+                    strokeDasharray="5 9"
+                    strokeDashoffset={-INITIAL_ANIM_U * 56}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    opacity="0.85"
                   />
+                  <circle
+                    ref={customerHaloRef}
+                    cx="1156"
+                    cy="336"
+                    r={11 + Math.sin(INITIAL_ANIM_U * Math.PI * 2) * 3}
+                    fill="#0D9488"
+                    opacity="0.2"
+                  />
+                  <DynamicScootersLayer enriched peerRefs={innerPeerRefs} heroRef={innerHeroRef} />
                 </svg>
 
                 {/* Minimal speaker notch */}
@@ -782,7 +926,7 @@ export function DeliveryPhoneLensMap() {
                 />
 
                 {/* Top Contextual Navigation Banner */}
-                <div className="absolute inset-x-2.5 top-[18px] rounded-xl bg-dv-surface/95 px-2.5 py-2 ring-1 ring-dv-border/90 backdrop-blur-[2px]">
+                <div className="absolute inset-x-2.5 top-[18px] rounded-xl bg-white/97 px-2.5 py-2 ring-1 ring-dv-border/90 shadow-xs">
                   <div className="flex items-start gap-2">
                     <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-dv-primary text-white">
                       <GuidanceIcon kind={guidance.kind} />
@@ -799,8 +943,8 @@ export function DeliveryPhoneLensMap() {
                   </div>
                 </div>
 
-                {/* Bottom Voice Guidance & Subtle Waveform Strip */}
-                <div className="absolute inset-x-2.5 bottom-2.5 flex items-center justify-between gap-2 rounded-xl bg-dv-text/95 px-2.5 py-1.5 text-white backdrop-blur-[2px]">
+                {/* Bottom Voice Guidance & Subtle Transform-Driven Waveform Strip */}
+                <div className="absolute inset-x-2.5 bottom-2.5 flex items-center justify-between gap-2 rounded-xl bg-dv-text/96 px-2.5 py-1.5 text-white shadow-xs">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-dv-teal" aria-hidden="true" />
                     <span className="truncate text-[10px] font-medium text-slate-100">
@@ -808,14 +952,17 @@ export function DeliveryPhoneLensMap() {
                     </span>
                   </div>
 
-                  {/* Subtle 5-bar voice waveform */}
+                  {/* Subtle 5-bar voice waveform animated via GPU scaleY transform */}
                   <div className="flex h-3.5 shrink-0 items-center gap-[2.5px]" aria-hidden="true">
-                    {waveHeights.map((h, i) => (
+                    {BASE_WAVE.map((baseH, i) => (
                       <span
                         key={i}
-                        className="w-[2.5px] rounded-full transition-[height] duration-75"
+                        ref={(el) => {
+                          waveBarRefs.current[i] = el;
+                        }}
+                        className="h-[13px] w-[2.5px] rounded-full origin-center"
                         style={{
-                          height: `${Math.round(h * 13)}px`,
+                          transform: `scaleY(${baseH})`,
                           backgroundColor: i % 2 === 0 ? '#2DD4BF' : '#60A5FA',
                         }}
                       />
@@ -830,3 +977,5 @@ export function DeliveryPhoneLensMap() {
     </section>
   );
 }
+
+export const DeliveryPhoneLensMap = memo(DeliveryPhoneLensMapInner);
