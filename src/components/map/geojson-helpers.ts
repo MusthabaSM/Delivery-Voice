@@ -23,6 +23,11 @@ export interface MapEligibleLandmark {
   reliabilityState: string;
   reliabilityLabel: string;
   conflictWarning: boolean;
+  description?: string | null;
+  associatedDirections?: string[];
+  contributorName?: string | null;
+  verificationCount?: number;
+  landmarkProgressM?: number | null;
 }
 
 export interface MapManeuverMarker {

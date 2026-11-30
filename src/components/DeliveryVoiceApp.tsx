@@ -2,8 +2,8 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Map, Smartphone, Settings, Wrench } from 'lucide-react';
-import DeliveryJourney from '@/components/landing/DeliveryJourneyUniversal';
+import { ChevronDown, ChevronUp, Map, Smartphone, Settings, Wrench } from 'lucide-react';
+import { DeliveryPhoneLensMap } from '@/components/landing/DeliveryPhoneLensMap';
 import type { HealthData } from '@/components/Phase1DashboardClient';
 import type { OrderRecord } from '@/lib/delivery/lifecycle';
 import {
@@ -17,6 +17,7 @@ import {
   VoicePlaybackController,
   type SpokenLogEntry,
 } from '@/lib/voice/audio-controller';
+import { useVoiceAssistant } from '@/lib/voice/use-voice-assistant';
 import type {
   OrchestratedCue,
   OrchestrationTickResult,
@@ -128,6 +129,7 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
   const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [mobileDemoOpen, setMobileDemoOpen] = useState(false);
 
   const activeOrder = useMemo(
     () => orders.find((o) => o.id === selectedOrderId) ?? orders[0] ?? null,
@@ -479,9 +481,11 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
     setLatestSpoken(null);
   }
 
-  async function handleSetSafetyState(state: 'MOVING' | 'STOPPED_IN_TRAFFIC' | 'SAFELY_PARKED') {
+  async function handleSetSafetyState(
+    state: 'MOVING' | 'STOPPED_IN_TRAFFIC' | 'SAFELY_PARKED'
+  ): Promise<{ ok: boolean; error?: string }> {
     if (state === 'SAFELY_PARKED') {
-      // Clarification 4: explicit parking pauses movement AND awaits server confirmation
+      // Explicit UI park pauses simulator; spoken claims go through isGpsPlaying check first
       setIsPlaying(false);
     } else {
       setActiveCapture(null);
@@ -512,7 +516,10 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
 
     if (res.ok) {
       await loadBackendSnapshots(activeOrder?.id, simProgressM);
+      return { ok: true };
     }
+    const errBody = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    return { ok: false, error: errBody.error ?? 'Failed to update safety state.' };
   }
 
   async function handleChangeLanguage(lang: SupportedVoiceLanguage) {
@@ -532,7 +539,10 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
     await loadBackendSnapshots(activeOrder?.id, simProgressM);
   }
 
-  async function handleTriggerLifecycle(orderId: string, eventType: string) {
+  async function handleTriggerLifecycle(
+    orderId: string,
+    eventType: string
+  ): Promise<{ ok: boolean; error?: string }> {
     if (eventType === 'STOP_ACTIVATED') {
       playbackRef.current?.unlockAudio();
       setAudioUnlocked(true);
@@ -548,6 +558,7 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ orderId, eventType }),
     });
+    const body = await res.json().catch(() => ({}));
     const freshOrd = await loadBackendSnapshots(orderId, 0);
 
     if (res.ok && freshOrd && (eventType === 'STOP_ACTIVATED' || eventType === 'DESTINATION_ARRIVED')) {
@@ -559,6 +570,11 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
         orderOverride: freshOrd,
       });
     }
+
+    if (!res.ok) {
+      return { ok: false, error: body.error ?? `Transition failed (${res.status})` };
+    }
+    return { ok: true };
   }
 
   async function handleSelectScenario(scenario: 'A' | 'B' | 'C') {
@@ -582,8 +598,11 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
     await loadBackendSnapshots(targetOrderId, 0);
   }
 
-  async function handleOpenVoiceCapture() {
-    if (!activeOrder) return;
+  async function handleOpenVoiceCapture(): Promise<{
+    capture: ActiveCaptureUiState | null;
+    error?: string;
+  }> {
+    if (!activeOrder) return { capture: null, error: 'No active delivery order selected.' };
     setVoiceSubmitResult(null);
     setIsPlaying(false);
 
@@ -607,27 +626,31 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
     });
     const data = await res.json();
     if (!res.ok) {
+      const errMsg = `Capture blocked (${res.status}): ${data.error}`;
       setVoiceSubmitResult({
         status: 'REJECTED',
         confirmationText: '',
-        error: `Capture blocked (${res.status}): ${data.error}`,
+        error: errMsg,
       });
-      return;
+      return { capture: null, error: data.error ?? errMsg };
     }
     setActiveCapture(data.capture);
+    return { capture: data.capture };
   }
 
-  async function handleSubmitVoiceTranscript(
-    rawTranscript: string,
-    sourceType: 'WISPR_FLOW_DICTATION' | 'WEB_SPEECH_API'
-  ) {
-    if (!activeCapture || !activeOrder) {
-      setVoiceSubmitResult({
-        status: 'REJECTED',
-        confirmationText: '',
-        error: 'Start a parked capture session first.',
-      });
-      return;
+  async function commitVoiceContribution(input: {
+    capture: ActiveCaptureUiState;
+    rawTranscript: string;
+    sourceType: 'WISPR_FLOW_DICTATION' | 'WEB_SPEECH_API';
+  }): Promise<{
+    ok: boolean;
+    status?: string;
+    confirmationText?: string;
+    clarificationPrompt?: string | null;
+    error?: string;
+  }> {
+    if (!activeOrder) {
+      return { ok: false, error: 'No active delivery selected.' };
     }
     const pos = routePosition ?? {
       lat: activeOrder.pickupCoords.lat,
@@ -638,11 +661,11 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        captureId: activeCapture.captureId,
+        captureId: input.capture.captureId,
         partnerId: activePartnerId,
         orderId: activeOrder.id,
-        sourceType,
-        rawTranscript,
+        sourceType: input.sourceType,
+        rawTranscript: input.rawTranscript,
         languageHint: activeSession?.preferred_language ?? 'en',
         currentLat: pos.lat,
         currentLng: pos.lng,
@@ -653,18 +676,19 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
     const data = await res.json();
     if (!res.ok) {
       setActiveCapture(null);
+      const errMsg = data.error ?? `HTTP ${res.status}`;
       setVoiceSubmitResult({
         status: 'REJECTED',
         confirmationText: '',
-        error: data.error ?? `HTTP ${res.status}`,
+        error: errMsg,
       });
-      return;
+      return { ok: false, error: errMsg };
     }
 
     setVoiceTrace({
       at: new Date().toISOString(),
-      rawTranscript,
-      sourceType,
+      rawTranscript: input.rawTranscript,
+      sourceType: input.sourceType,
       status: data.status,
       nluProvider: data.interpretation?.nluProvider,
       fallbackUsed: data.interpretation?.fallbackUsed,
@@ -692,31 +716,32 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
     }
 
     await loadBackendSnapshots(activeOrder.id, simProgressM);
-
-    // Speak confirmation feedback through serialized controller
-    const confirmCue: OrchestratedCue = {
-      cueKey: `confirm:${Date.now()}`,
-      orderId: activeOrder.id,
-      priority: 80,
-      category: 'STOP_ORIENTATION',
-      source: 'RIDER_MEMORY',
-      provenance: ['RIDER_MEMORY'],
-      language: data.confirmationLanguage ?? activeSession?.preferred_language ?? 'en',
-      spokenText: data.clarificationPrompt ?? data.confirmationText,
-      triggerStartM: 0,
-      expiresAtProgressM: 9999,
-      ttlMs: 12000,
+    return {
+      ok: true,
+      status: data.status,
+      confirmationText: data.confirmationText,
+      clarificationPrompt: data.clarificationPrompt,
     };
-    await dispatchAudioCue(
-      [confirmCue],
-      activeOrder.id,
-      simProgressM,
-      contextEpochRef.current
-    );
   }
 
   async function handleRepeatInstruction() {
-    if (!latestSpoken || !activeOrder || activeSession?.safety_state !== 'SAFELY_PARKED') return;
+    if (!activeOrder) return;
+    const textToSpeak =
+      latestSpoken?.spokenText ??
+      (routePosition?.upcomingTurn
+        ? `${
+            routePosition.upcomingTurn.actionType === 'TURN_RIGHT'
+              ? 'Turn right'
+              : routePosition.upcomingTurn.actionType === 'TURN_LEFT'
+                ? 'Turn left'
+                : routePosition.upcomingTurn.actionType === 'U_TURN'
+                  ? 'Make a U-turn'
+                  : 'Continue'
+          } onto ${routePosition.upcomingTurn.toRoadName} in ${routePosition.upcomingTurn.distanceToManeuverM} metres.`
+        : null);
+    if (!textToSpeak) return;
+
+    const src = (latestSpoken?.source ?? 'BASELINE_ROUTING') as 'BASELINE_ROUTING' | 'RIDER_MEMORY' | 'FUSED';
     await dispatchAudioCue(
       [
         {
@@ -724,10 +749,10 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
           orderId: activeOrder.id,
           priority: 90,
           category: 'STOP_ORIENTATION',
-          source: latestSpoken.source as 'BASELINE_ROUTING' | 'RIDER_MEMORY' | 'FUSED',
-          provenance: [latestSpoken.source as 'BASELINE_ROUTING' | 'RIDER_MEMORY' | 'FUSED'],
-          language: activeSession.preferred_language ?? latestSpoken.language,
-          spokenText: latestSpoken.spokenText,
+          source: src,
+          provenance: [src],
+          language: activeSession?.preferred_language ?? latestSpoken?.language ?? 'en',
+          spokenText: textToSpeak,
           triggerStartM: 0,
           expiresAtProgressM: 9999,
           ttlMs: 12000,
@@ -738,6 +763,104 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
       contextEpochRef.current
     );
   }
+
+  async function handleStartDeliveryAndMove(
+    orderId: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const res = await handleTriggerLifecycle(orderId, 'STOP_ACTIVATED');
+    if (!res.ok) return res;
+    await handleSetSafetyState('MOVING');
+    setIsPlaying(true);
+    return { ok: true };
+  }
+
+  async function handleControlGps(
+    action: 'START' | 'PAUSE' | 'RESUME' | 'SLOW_DOWN' | 'SPEED_UP'
+  ): Promise<{ ok: boolean; message: string }> {
+    const speeds: SimulatorSpeed[] = [0.5, 1, 2, 4];
+
+    if (action === 'SLOW_DOWN') {
+      const idx = speeds.indexOf(speed);
+      if (idx <= 0) return { ok: true, message: 'Already at minimum speed of 0.5x.' };
+      const next = speeds[idx - 1];
+      setSpeed(next);
+      return { ok: true, message: `Speed reduced to ${next}x.` };
+    }
+
+    if (action === 'SPEED_UP') {
+      const idx = speeds.indexOf(speed);
+      if (idx < 0 || idx >= speeds.length - 1) {
+        return { ok: true, message: 'Already at maximum speed of 4x.' };
+      }
+      const next = speeds[idx + 1];
+      setSpeed(next);
+      return { ok: true, message: `Speed increased to ${next}x.` };
+    }
+
+    if (action === 'PAUSE') {
+      setIsPlaying(false);
+      await handleSetSafetyState(
+        activeSession?.safety_state === 'SAFELY_PARKED' ? 'SAFELY_PARKED' : 'STOPPED_IN_TRAFFIC'
+      );
+      return { ok: true, message: 'Navigation paused.' };
+    }
+
+    if (!activeOrder || !['STOP_ACTIVATED', 'DESTINATION_ARRIVED'].includes(activeOrder.status)) {
+      return { ok: false, message: 'Start a delivery stop first before moving.' };
+    }
+    playbackRef.current?.unlockAudio();
+    setAudioUnlocked(true);
+    await handleSetSafetyState('MOVING');
+    setIsPlaying(true);
+    return {
+      ok: true,
+      message: action === 'START' ? 'Starting movement.' : 'Resuming navigation.',
+    };
+  }
+
+  const voiceAssistant = useVoiceAssistant({
+    playbackController: playbackRef.current!,
+    partnerId: activePartnerId,
+    partnerLang: activeSession?.preferred_language ?? 'en',
+    safetyState: activeSession?.safety_state ?? 'MOVING',
+    isGpsPlaying: isPlaying,
+    activeOrder,
+    routePosition,
+    lastTick,
+    latestSpoken,
+    landmarks: mapRiderCtx.landmarks,
+    observedEntrance: mapRiderCtx.observedEntrance,
+    pinToEntranceDisplacementM: mapRiderCtx.pinToEntranceDisplacementM,
+    contextEpoch: activeSession?.context_epoch ?? contextEpochRef.current,
+    onUnlockAudio: () => {
+      playbackRef.current?.unlockAudio();
+      setAudioUnlocked(true);
+    },
+    onStartDeliveryAndMove: handleStartDeliveryAndMove,
+    onTriggerLifecycle: handleTriggerLifecycle,
+    onControlGps: handleControlGps,
+    onChangePartnerLanguage: handleChangeLanguage,
+    onBeginParkingStop: async () => {
+      setIsPlaying(false);
+      await handleSetSafetyState('STOPPED_IN_TRAFFIC');
+    },
+    onConfirmParkedState: () => {
+      if (isPlaying) {
+        return Promise.resolve({
+          ok: false,
+          error: 'GPS movement is still active. Pause movement first.',
+        });
+      }
+      return handleSetSafetyState('SAFELY_PARKED');
+    },
+    onEnterTrafficStop: () => {
+      setIsPlaying(false);
+      return handleSetSafetyState('STOPPED_IN_TRAFFIC');
+    },
+    onOpenVoiceCapture: handleOpenVoiceCapture,
+    onCommitVoiceContribution: commitVoiceContribution,
+    onCancelVoiceCapture: () => setActiveCapture(null),
+  });
 
   async function handleValidateMemory(
     targetType: 'LANDMARK' | 'ROUTE_INSTRUCTION' | 'DESTINATION_OBSERVATION',
@@ -788,9 +911,9 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-dv-bg text-dv-text">
-      {/* Minimal Application Bar */}
+      {/* Minimal Application Bar — fluid full width */}
       <header className="sticky top-0 z-20 border-b border-dv-border bg-dv-surface/95 backdrop-blur">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-2">
+        <div className="flex w-full items-center justify-between gap-3 px-4 py-2 sm:px-6 lg:px-8">
           <div className="flex items-center gap-2.5">
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-dv-primary text-[10px] font-extrabold text-white">
               DV
@@ -855,24 +978,13 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
         </div>
       </header>
 
-      {/* Hero Section — seamlessly integrated on page background */}
-      <section className="mx-auto max-w-[1440px] px-3 pt-4 pb-1 sm:px-4 sm:pt-5 lg:px-5">
-        <div className="mx-auto flex max-w-2xl flex-col items-center text-center gap-1.5">
-          <h1 className="text-2xl font-bold tracking-tight text-dv-text sm:text-3xl">
-            Beyond coordinates. Navigate with knowledge.
-          </h1>
-          <p className="text-sm text-dv-text-secondary sm:text-base">
-            Shared landmarks, local knowledge and voice guidance make every delivery easier.
-          </p>
-        </div>
+      {/* Cohesive Split-Layout Hero with Continuous Full-Width City Map */}
+      <DeliveryPhoneLensMap />
 
-        <DeliveryJourney className="mt-2" hint={null} />
-      </section>
-
-      {/* Main Interactive Workspace */}
-      <main id="interactive-demo" className="mx-auto max-w-[1440px] px-2.5 pt-2 pb-4 sm:px-4 sm:pt-3 lg:px-5">
+      {/* Main Interactive Workspace — fluid full-width with 16px mobile / 24-32px desktop gutters */}
+      <main id="interactive-demo" className="w-full px-4 pt-4 pb-8 sm:px-6 lg:px-8">
         {loadError && (
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-card)] border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900">
             <span>{loadError}</span>
             <button
               type="button"
@@ -886,21 +998,14 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
         <div
           className={
             layoutMode === 'split'
-              ? 'grid gap-5 lg:grid-cols-12'
-              : 'mx-auto max-w-4xl'
+              ? 'grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.65fr)_minmax(340px,1fr)] lg:items-start'
+              : 'w-full'
           }
         >
-          {/* Rider Pane — 7 cols on desktop split (~60%) */}
+          {/* Rider Cockpit — ~62% of desktop workspace */}
           {(layoutMode === 'rider' || layoutMode === 'split') && (
-            <section
-              className={
-                layoutMode === 'split'
-                  ? 'min-w-0 lg:col-span-7'
-                  : 'min-w-0 w-full'
-              }
-            >
+            <section className="min-w-0 w-full">
               <RiderModeCockpit
-                partnerId={activePartnerId}
                 partnerName={activeSession?.display_name ?? activePartnerId}
                 partnerLang={activeSession?.preferred_language ?? 'en'}
                 safetyState={activeSession?.safety_state ?? 'MOVING'}
@@ -929,6 +1034,23 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
                 initialLoading={initialLoading}
                 activeCapture={activeCapture}
                 voiceSubmitResult={voiceSubmitResult}
+                assistant={{
+                  enabled: voiceAssistant.enabled,
+                  status: voiceAssistant.status,
+                  statusLabel: voiceAssistant.statusLabel,
+                  statusDetail: voiceAssistant.statusDetail,
+                  lastHeard: voiceAssistant.lastHeard,
+                  interimHeard: voiceAssistant.interimHeard,
+                  lastReply: voiceAssistant.lastReply,
+                  pendingDialog: voiceAssistant.pendingDialog,
+                  simulatedCall: voiceAssistant.simulatedCall,
+                  onToggleListening: voiceAssistant.toggleAssistantListening,
+                  onSubmitTextCommand: (text) =>
+                    voiceAssistant.submitManualOrWisprText(text, 'WISPR_FLOW_DICTATION'),
+                  onRespondConfirmation: voiceAssistant.respondToConfirmation,
+                  onStartCustomerCall: voiceAssistant.startCallDirect,
+                  onEndCustomerCall: voiceAssistant.endSimulatedCall,
+                }}
                 onChangePartnerLanguage={handleChangeLanguage}
                 onSelectActiveOrder={(ordId) => {
                   setIsPlaying(false);
@@ -938,116 +1060,123 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
                   void loadBackendSnapshots(ordId, 0);
                 }}
                 onTriggerLifecycle={handleTriggerLifecycle}
-                onOpenVoiceCapture={handleOpenVoiceCapture}
-                onSubmitVoiceTranscript={handleSubmitVoiceTranscript}
-                onCancelVoiceCapture={() => setActiveCapture(null)}
+                onOpenVoiceCapture={() =>
+                  voiceAssistant.submitManualOrWisprText('remember this landmark', 'WISPR_FLOW_DICTATION')
+                }
                 onRepeatInstruction={handleRepeatInstruction}
                 onQuickValidateMemory={(t, id, v) => handleValidateMemory(t, id, v)}
               />
             </section>
           )}
 
-          {/* Demo Control Pane — 5 cols on desktop split (~40%) */}
+          {/* Demonstration & Shared Memory Pane — side-by-side on desktop, collapsible below cockpit on mobile */}
           {(layoutMode === 'demo' || layoutMode === 'split') && (
-            <section
-              className={
-                layoutMode === 'split'
-                  ? 'hidden min-w-0 lg:col-span-5 lg:block'
-                  : 'min-w-0 w-full'
-              }
-            >
-              <DemoControlCentre
-                capabilities={initialHealth.capabilities}
-                mapEngineStatus={mapEngineStatus}
-                activePartnerId={activePartnerId}
-                activeOrder={activeOrder}
-                safetyState={activeSession?.safety_state ?? 'MOVING'}
-                isPlaying={isPlaying}
-                speed={speed}
-                progressM={simProgressM}
-                totalLengthM={activeOrder?.route?.totalLengthM ?? 0}
-                accuracyM={accuracyM}
-                jitterEnabled={jitterEnabled}
-                offRouteEnabled={offRouteEnabled}
-                forceOfflineGeoJson={forceOfflineGeoJson}
-                lastTick={lastTick}
-                addressEvidence={addressEvidence}
-                voiceTrace={voiceTrace}
-                spokenHistory={spokenHistory}
-                inspectData={inspectData}
-                resetLoading={resetLoading}
-                resetMessage={resetMessage}
-                onSelectScenario={handleSelectScenario}
-                onTogglePlayPause={() => {
-                  if (!isPlaying) {
-                    playbackRef.current?.unlockAudio();
-                    setAudioUnlocked(true);
-                    void handleSetSafetyState('MOVING');
-                    setIsPlaying(true);
-                  } else {
-                    // Clarification 4: pausing simulation does NOT auto-set SAFELY_PARKED!
+            <section className="min-w-0 w-full">
+              {layoutMode === 'split' && (
+                <button
+                  type="button"
+                  onClick={() => setMobileDemoOpen((v) => !v)}
+                  className="mb-3 flex min-h-[44px] w-full items-center justify-between rounded-xl border border-dv-border bg-dv-surface px-4 py-2.5 text-sm font-bold text-dv-text lg:hidden"
+                >
+                  <span>Demonstration Controls &amp; Shared Knowledge</span>
+                  {mobileDemoOpen ? <ChevronUp className="h-4 w-4 text-slate-500" /> : <ChevronDown className="h-4 w-4 text-slate-500" />}
+                </button>
+              )}
+
+              <div className={layoutMode === 'split' ? (mobileDemoOpen ? 'block' : 'hidden lg:block') : 'block'}>
+                <DemoControlCentre
+                  capabilities={initialHealth.capabilities}
+                  mapEngineStatus={mapEngineStatus}
+                  activePartnerId={activePartnerId}
+                  activeOrder={activeOrder}
+                  safetyState={activeSession?.safety_state ?? 'MOVING'}
+                  isPlaying={isPlaying}
+                  speed={speed}
+                  progressM={simProgressM}
+                  totalLengthM={activeOrder?.route?.totalLengthM ?? 0}
+                  accuracyM={accuracyM}
+                  jitterEnabled={jitterEnabled}
+                  offRouteEnabled={offRouteEnabled}
+                  forceOfflineGeoJson={forceOfflineGeoJson}
+                  lastTick={lastTick}
+                  addressEvidence={addressEvidence}
+                  voiceTrace={voiceTrace}
+                  spokenHistory={spokenHistory}
+                  inspectData={inspectData}
+                  resetLoading={resetLoading}
+                  resetMessage={resetMessage}
+                  onSelectScenario={handleSelectScenario}
+                  onTogglePlayPause={() => {
+                    if (!isPlaying) {
+                      playbackRef.current?.unlockAudio();
+                      setAudioUnlocked(true);
+                      void handleSetSafetyState('MOVING');
+                      setIsPlaying(true);
+                    } else {
+                      setIsPlaying(false);
+                    }
+                  }}
+                  onChangeSpeed={setSpeed}
+                  onScrubProgress={(m) => {
                     setIsPlaying(false);
-                  }
-                }}
-                onChangeSpeed={setSpeed}
-                onScrubProgress={(m) => {
-                  // Clarification 7: scrubbing updates coordinates without invalidating completed DB cues
-                  setIsPlaying(false);
-                  if (latestSpoken && m + 15 < latestSpoken.progressM) {
-                    setLatestSpoken(null);
-                  }
-                  simProgressRef.current = m;
-                  setSimProgressM(m);
-                  void sendSerializedNavigationTick(m, {
-                    parkedConfirmed: activeSession?.safety_state === 'SAFELY_PARKED',
-                    speedKmh: activeSession?.safety_state === 'MOVING' ? 20 : 0,
-                  });
-                }}
-                onStepProgress={(deltaM) => {
-                  if (!activeOrder?.route) return;
-                  setIsPlaying(false);
-                  const nextM = Math.max(
-                    0,
-                    Math.min(activeOrder.route.totalLengthM, simProgressRef.current + deltaM)
-                  );
-                  if (latestSpoken && nextM + 15 < latestSpoken.progressM) {
-                    setLatestSpoken(null);
-                  }
-                  simProgressRef.current = nextM;
-                  setSimProgressM(nextM);
-                  void sendSerializedNavigationTick(nextM, {
-                    parkedConfirmed: activeSession?.safety_state === 'SAFELY_PARKED',
-                    speedKmh: activeSession?.safety_state === 'MOVING' ? 20 : 0,
-                  });
-                }}
-                onSetSafetyState={handleSetSafetyState}
-                onSetAccuracyMode={(acc, jitter) => {
-                  setAccuracyM(acc);
-                  setJitterEnabled(jitter);
-                }}
-                onTriggerLargeJump={() => {
-                  if (!activeOrder?.route) return;
-                  setIsPlaying(false);
-                  const jumpM = computeLargeJumpProgressM(activeOrder.route, simProgressM, 110);
-                  setSimProgressM(jumpM);
-                  void sendSerializedNavigationTick(jumpM, {
-                    parkedConfirmed: activeSession?.safety_state === 'SAFELY_PARKED',
-                    speedKmh: 25,
-                  });
-                }}
-                onToggleOffRoute={() => {
-                  const next = !offRouteEnabled;
-                  setOffRouteEnabled(next);
-                  void sendSerializedNavigationTick(simProgressM, {
-                    offRouteOverride: next,
-                    parkedConfirmed: activeSession?.safety_state === 'SAFELY_PARKED',
-                    speedKmh: activeSession?.safety_state === 'MOVING' ? 22 : 0,
-                  });
-                }}
-                onToggleOfflineMap={() => setForceOfflineGeoJson((v) => !v)}
-                onValidateMemory={(t, id, v) => handleValidateMemory(t, id, v)}
-                onDemoReset={handleDemoReset}
-              />
+                    if (latestSpoken && m + 15 < latestSpoken.progressM) {
+                      setLatestSpoken(null);
+                    }
+                    simProgressRef.current = m;
+                    setSimProgressM(m);
+                    void sendSerializedNavigationTick(m, {
+                      parkedConfirmed: activeSession?.safety_state === 'SAFELY_PARKED',
+                      speedKmh: activeSession?.safety_state === 'MOVING' ? 20 : 0,
+                    });
+                  }}
+                  onStepProgress={(deltaM) => {
+                    if (!activeOrder?.route) return;
+                    setIsPlaying(false);
+                    const nextM = Math.max(
+                      0,
+                      Math.min(activeOrder.route.totalLengthM, simProgressRef.current + deltaM)
+                    );
+                    if (latestSpoken && nextM + 15 < latestSpoken.progressM) {
+                      setLatestSpoken(null);
+                    }
+                    simProgressRef.current = nextM;
+                    setSimProgressM(nextM);
+                    void sendSerializedNavigationTick(nextM, {
+                      parkedConfirmed: activeSession?.safety_state === 'SAFELY_PARKED',
+                      speedKmh: activeSession?.safety_state === 'MOVING' ? 20 : 0,
+                    });
+                  }}
+                  onSetSafetyState={async (st) => {
+                    await handleSetSafetyState(st);
+                  }}
+                  onSetAccuracyMode={(acc, jitter) => {
+                    setAccuracyM(acc);
+                    setJitterEnabled(jitter);
+                  }}
+                  onTriggerLargeJump={() => {
+                    if (!activeOrder?.route) return;
+                    setIsPlaying(false);
+                    const jumpM = computeLargeJumpProgressM(activeOrder.route, simProgressM, 110);
+                    setSimProgressM(jumpM);
+                    void sendSerializedNavigationTick(jumpM, {
+                      parkedConfirmed: activeSession?.safety_state === 'SAFELY_PARKED',
+                      speedKmh: 25,
+                    });
+                  }}
+                  onToggleOffRoute={() => {
+                    const next = !offRouteEnabled;
+                    setOffRouteEnabled(next);
+                    void sendSerializedNavigationTick(simProgressM, {
+                      offRouteOverride: next,
+                      parkedConfirmed: activeSession?.safety_state === 'SAFELY_PARKED',
+                      speedKmh: activeSession?.safety_state === 'MOVING' ? 22 : 0,
+                    });
+                  }}
+                  onToggleOfflineMap={() => setForceOfflineGeoJson((v) => !v)}
+                  onValidateMemory={(t, id, v) => handleValidateMemory(t, id, v)}
+                  onDemoReset={handleDemoReset}
+                />
+              </div>
             </section>
           )}
         </div>

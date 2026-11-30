@@ -132,6 +132,28 @@ function reliabilityBadge(status: string, verificationCount?: number) {
   return { label: 'Observed', cls: 'bg-teal-50 text-teal-800 border border-teal-200' };
 }
 
+function humanObservationScope(scope: string): string {
+  const map: Record<string, string> = {
+    BUILDING_ENTRANCE: 'Building Entrance',
+    UNIT_ACCESS: 'Unit & Floor Access',
+    GATE_INFO: 'Gate Instructions',
+  };
+  return map[scope] ?? scope.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function humanCategory(cat: string): string {
+  const map: Record<string, string> = {
+    MEDICAL: 'Medical / Pharmacy',
+    SHOP: 'Local Shop',
+    TEMPLE: 'Landmark / Temple',
+    JUNCTION: 'Road Junction',
+    GATE: 'Gate',
+    HAZARD: 'Road Caution',
+    OTHER: 'Landmark',
+  };
+  return map[cat] ?? cat.replace(/_/g, ' ');
+}
+
 function humanAction(a: string): string {
   const map: Record<string, string> = {
     TURN_RIGHT: 'Turn Right',
@@ -296,7 +318,7 @@ export function SharedMemoryInspector({
                       : 'border-dv-border bg-slate-50'
                   }`}
                 >
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
                     {r.status === 'INCLUDED' ? (
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
                     ) : (
@@ -305,10 +327,14 @@ export function SharedMemoryInspector({
                     <span className="font-semibold text-dv-text">
                       {humanAction(r.actionType)}{r.landmarkName ? ` @ ${r.landmarkName}` : ''}
                     </span>
-                    <span className="text-dv-text-secondary">{r.explanation}</span>
+                    <span className="truncate text-dv-text-secondary">{r.explanation}</span>
                   </div>
-                  <span className="rounded-full bg-white px-1.5 py-0.5 font-mono text-[10px] text-dv-text-secondary">
-                    {r.reasonCode}
+                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    r.status === 'INCLUDED'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-slate-200 text-slate-600'
+                  }`}>
+                    {r.status === 'INCLUDED' ? 'Used' : 'Filtered'}
                   </span>
                 </div>
               ))}
@@ -321,17 +347,21 @@ export function SharedMemoryInspector({
                       : 'border-dv-border bg-slate-50'
                   }`}
                 >
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
                     {d.status === 'INCLUDED' ? (
                       <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
                     ) : (
                       <AlertTriangle className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                     )}
-                    <span className="font-semibold text-dv-text">{d.observationScope}</span>
-                    <span className="text-dv-text-secondary">{d.explanation}</span>
+                    <span className="font-semibold text-dv-text">{humanObservationScope(d.observationScope)}</span>
+                    <span className="truncate text-dv-text-secondary">{d.explanation}</span>
                   </div>
-                  <span className="rounded-full bg-white px-1.5 py-0.5 font-mono text-[10px] text-dv-text-secondary">
-                    {d.reasonCode}
+                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    d.status === 'INCLUDED'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-slate-200 text-slate-600'
+                  }`}>
+                    {d.status === 'INCLUDED' ? 'Used' : 'Filtered'}
                   </span>
                 </div>
               ))}
@@ -396,16 +426,16 @@ export function SharedMemoryInspector({
           {landmarks.map((l) => {
             const badge = reliabilityBadge(l.status, l.verification_count);
             return (
-              <div key={l.id} className="rounded-[var(--radius-card)] border border-dv-border bg-dv-surface p-3 text-xs space-y-1.5">
+              <div key={l.id} className="rounded-lg border border-dv-border bg-dv-surface p-3 text-xs space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <MapPin className="h-3.5 w-3.5 text-dv-teal" />
                     <span className="font-bold text-dv-text">{l.canonical_name}</span>
-                    <span className="text-dv-text-secondary">{l.landmark_category}</span>
+                    <span className="text-dv-text-secondary">{humanCategory(l.landmark_category)}</span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
-                      {badge.label} (v={l.verification_count})
+                      {badge.label} ({l.verification_count}× verified)
                     </span>
                     {onValidateMemory && (
                       <>
@@ -427,11 +457,19 @@ export function SharedMemoryInspector({
                     )}
                   </div>
                 </div>
-                <div className="text-[11px] text-dv-text-secondary font-mono">
-                  {l.anchor_lat !== null && l.anchor_lng !== null
-                    ? `Anchor: ${l.anchor_lat.toFixed(6)}, ${l.anchor_lng.toFixed(6)}`
-                    : `Unresolved: ${l.unresolved_reason ?? 'No GPS anchor'}`}
-                </div>
+                {l.anchor_lat === null && (
+                  <p className="text-[11px] text-amber-700">
+                    Unresolved location: {l.unresolved_reason ?? 'Needs clearer GPS fix'}
+                  </p>
+                )}
+                <details className="text-[11px] text-dv-text-secondary">
+                  <summary className="cursor-pointer hover:text-dv-text">Coordinates & technical metadata</summary>
+                  <div className="mt-1 font-mono text-[10px]">
+                    {l.anchor_lat !== null && l.anchor_lng !== null
+                      ? `Anchor: ${l.anchor_lat.toFixed(6)}, ${l.anchor_lng.toFixed(6)}`
+                      : `Unresolved (${l.unresolved_reason ?? 'No GPS anchor'})`}
+                  </div>
+                </details>
               </div>
             );
           })}
@@ -442,12 +480,12 @@ export function SharedMemoryInspector({
               ri.proximal_binding === 'REMOTE_UNBOUND' ? 'REMOTE_UNBOUND' : ri.reliability_state
             );
             return (
-              <div key={ri.id} className="rounded-[var(--radius-card)] border border-dv-border bg-dv-surface p-3 text-xs space-y-1.5">
+              <div key={ri.id} className="rounded-lg border border-dv-border bg-dv-surface p-3 text-xs space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <GitBranch className="h-3.5 w-3.5 text-dv-primary" />
                     <span className="font-bold text-dv-text">{humanAction(ri.action_type)}</span>
-                    {ri.landmark_name && <span className="text-dv-teal">@ {ri.landmark_name}</span>}
+                    {ri.landmark_name && <span className="text-dv-teal">at {ri.landmark_name}</span>}
                   </div>
                   <div className="flex items-center gap-1">
                     <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
@@ -464,10 +502,13 @@ export function SharedMemoryInspector({
                     )}
                   </div>
                 </div>
-                <div className="text-[11px] text-dv-text-secondary font-mono">
-                  {ri.incoming_segment_id} → {ri.outgoing_segment_id ?? 'pass-through'} ({ri.traversal_direction}, {Math.round(ri.travel_bearing_deg)}°)
-                </div>
                 {audit && <div className="text-[11px] text-dv-text-secondary">{audit.explanation}</div>}
+                <details className="text-[11px] text-dv-text-secondary">
+                  <summary className="cursor-pointer hover:text-dv-text">Segment binding details</summary>
+                  <div className="mt-1 font-mono text-[10px]">
+                    {ri.incoming_segment_id} → {ri.outgoing_segment_id ?? 'pass-through'} ({ri.traversal_direction}, {Math.round(ri.travel_bearing_deg)}°)
+                  </div>
+                </details>
               </div>
             );
           })}
@@ -482,9 +523,9 @@ export function SharedMemoryInspector({
             const badge = reliabilityBadge(d.reliability_state);
             const audit = destAuditMap.get(d.id);
             return (
-              <div key={d.id} className="rounded-[var(--radius-card)] border border-dv-border bg-dv-surface p-3 text-xs space-y-1.5">
+              <div key={d.id} className="rounded-lg border border-dv-border bg-dv-surface p-3 text-xs space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-dv-text">{d.observation_scope}</span>
+                  <span className="font-bold text-dv-text">{humanObservationScope(d.observation_scope)}</span>
                   <div className="flex items-center gap-1">
                     <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
                       {badge.label}
@@ -512,11 +553,6 @@ export function SharedMemoryInspector({
                 <p className="text-dv-text">
                   {String(d.semantic_payload?.accessNote ?? d.raw_transcript ?? '')}
                 </p>
-                <div className="flex flex-wrap gap-2 font-mono text-[10px] text-dv-text-secondary">
-                  {d.semantic_payload?.houseColour ? <span>house: {String(d.semantic_payload.houseColour)}</span> : null}
-                  {d.semantic_payload?.gateColour ? <span>gate: {String(d.semantic_payload.gateColour)}</span> : null}
-                  {d.lat !== null && d.lng !== null && <span>@ {d.lat.toFixed(6)}, {d.lng.toFixed(6)}</span>}
-                </div>
                 {audit && (
                   <div className="flex items-center gap-1 text-[11px] text-dv-text-secondary">
                     {audit.status === 'INCLUDED' ? (
@@ -527,6 +563,14 @@ export function SharedMemoryInspector({
                     <span>{audit.explanation}</span>
                   </div>
                 )}
+                <details className="text-[11px] text-dv-text-secondary">
+                  <summary className="cursor-pointer hover:text-dv-text">Coordinates & extracted attributes</summary>
+                  <div className="mt-1 flex flex-wrap gap-2 font-mono text-[10px]">
+                    {d.semantic_payload?.houseColour ? <span>house: {String(d.semantic_payload.houseColour)}</span> : null}
+                    {d.semantic_payload?.gateColour ? <span>gate: {String(d.semantic_payload.gateColour)}</span> : null}
+                    {d.lat !== null && d.lng !== null && <span>@ {d.lat.toFixed(6)}, {d.lng.toFixed(6)}</span>}
+                  </div>
+                </details>
               </div>
             );
           })}

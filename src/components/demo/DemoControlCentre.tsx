@@ -127,132 +127,148 @@ export function DemoControlCentre({
   ) => Promise<void>;
   onDemoReset: () => Promise<void>;
 }) {
-  const [activeTab, setActiveTab] = useState<DemoEvidenceTab>('address');
+  const [activeTab, setActiveTab] = useState<DemoEvidenceTab>('inspector');
   const [simOpen, setSimOpen] = useState(true);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   return (
     <div className="flex flex-col gap-4">
-      {/* ═══ Header + Scenario Selector ═══ */}
-      <div className="rounded-[var(--radius-card)] border border-dv-border bg-dv-surface p-4 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-bold text-dv-text">Demonstration Control</h2>
-            <p className="text-xs text-dv-text-secondary">Indiranagar sandbox · Simulated GPS</p>
+      {/* ═══ Scenario Selection & GPS Simulation ═══ */}
+      <div className="divide-y divide-dv-border rounded-xl border border-dv-border bg-dv-surface">
+        {/* Scenario Section */}
+        <div className="p-4 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-dv-text">Demonstration Control</h2>
+              <p className="text-xs text-dv-text-secondary">Scenarios &amp; GPS playback</p>
+            </div>
+            <button
+              type="button"
+              disabled={resetLoading}
+              onClick={() => void onDemoReset()}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-60 transition-colors"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              {resetLoading ? 'Resetting…' : 'Reset Demo'}
+            </button>
           </div>
+
+          {resetMessage && (
+            <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-dv-text-secondary border border-dv-border">
+              {resetMessage}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {SCENARIOS.map((sc) => {
+              const selected =
+                (sc.key === 'A' && activePartnerId === 'partner-a') ||
+                (sc.key === 'B' && activePartnerId === 'partner-b') ||
+                (sc.key === 'C' && activePartnerId === 'partner-c');
+              return (
+                <button
+                  key={sc.key}
+                  type="button"
+                  onClick={() => void onSelectScenario(sc.key)}
+                  className={`rounded-lg border p-2.5 text-left transition-colors ${
+                    selected
+                      ? 'border-dv-primary bg-blue-50/80 ring-1 ring-dv-primary'
+                      : 'border-dv-border bg-slate-50 hover:bg-slate-100'
+                  }`}
+                >
+                  <div className="text-xs font-bold text-dv-text">
+                    {sc.key} · {sc.label}
+                  </div>
+                  <p className="mt-0.5 text-[11px] leading-snug text-dv-text-secondary">{sc.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Scenario Activity Progress */}
+          {(() => {
+            const isA = activePartnerId === 'partner-a';
+            const isB = activePartnerId === 'partner-b';
+            const stopActive =
+              activeOrder && ['STOP_ACTIVATED', 'DESTINATION_ARRIVED', 'DELIVERY_COMPLETED'].includes(activeOrder.status);
+            const hasMemory = (inspectData?.voiceContributions?.length ?? 0) > 0;
+            const steps = isA
+              ? [
+                  { label: '1. Activate Stop', done: Boolean(stopActive) },
+                  { label: '2. Advance Route', done: progressM >= 60 || hasMemory },
+                  { label: '3. Park Safely', done: safetyState === 'SAFELY_PARKED' || hasMemory },
+                  { label: '4. Contribute Note', done: hasMemory },
+                ]
+              : isB
+                ? [
+                    { label: '1. Address Matched', done: Boolean(addressEvidence) },
+                    { label: '2. Activate Stop', done: Boolean(stopActive) },
+                    {
+                      label: '3. Hindi Reuse',
+                      done:
+                        spokenHistory.some((s) => s.language === 'hi' && s.source !== 'BASELINE_ROUTING') ||
+                        progressM >= 150,
+                    },
+                  ]
+                : [
+                    { label: '1. Activate Stop', done: Boolean(stopActive) },
+                    {
+                      label: '2. Landmark Shared',
+                      done:
+                        spokenHistory.some((s) => s.source !== 'BASELINE_ROUTING') || progressM >= 150,
+                    },
+                    {
+                      label: '3. Wrong Turn Excluded',
+                      done: inspectData?.retrievalAudit?.routeAudit?.some((r) => r.status === 'EXCLUDED') ?? false,
+                    },
+                  ];
+            return (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                {steps.map((st, idx) => (
+                  <span key={st.label} className="inline-flex items-center gap-1.5">
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-semibold ${
+                        st.done
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-slate-100 text-dv-text-secondary'
+                      }`}
+                    >
+                      {st.done ? '✓ ' : ''}
+                      {st.label}
+                    </span>
+                    {idx < steps.length - 1 && <span className="text-slate-300">→</span>}
+                  </span>
+                ))}
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* Essential GPS Playback Controls */}
+        <div>
           <button
             type="button"
-            disabled={resetLoading}
-            onClick={() => void onDemoReset()}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-800 hover:bg-rose-100 disabled:opacity-60 transition-colors"
+            onClick={() => setSimOpen(!simOpen)}
+            className="flex w-full items-center justify-between px-4 py-3 text-left"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
-            {resetLoading ? 'Resetting…' : 'Reset Demo'}
-          </button>
-        </div>
-
-        {resetMessage && (
-          <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-dv-text-secondary border border-dv-border">
-            {resetMessage}
-          </div>
-        )}
-
-        {/* Scenario selector — compact segmented control */}
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          {SCENARIOS.map((sc) => {
-            const selected =
-              (sc.key === 'A' && activePartnerId === 'partner-a') ||
-              (sc.key === 'B' && activePartnerId === 'partner-b') ||
-              (sc.key === 'C' && activePartnerId === 'partner-c');
-            return (
-              <button
-                key={sc.key}
-                type="button"
-                onClick={() => void onSelectScenario(sc.key)}
-                className={`rounded-[var(--radius-card)] border p-3 text-left transition-all ${selected
-                  ? 'border-dv-primary bg-blue-50 ring-1 ring-dv-primary'
-                  : 'border-dv-border bg-slate-50 hover:bg-slate-100'
-                  }`}
-              >
-                <div className="text-xs font-bold text-dv-text">
-                  {sc.key} · {sc.label}
-                </div>
-                <p className="mt-0.5 text-[11px] leading-snug text-dv-text-secondary">{sc.desc}</p>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Scenario Activity Step Indicator */}
-        {(() => {
-          const isA = activePartnerId === 'partner-a';
-          const isB = activePartnerId === 'partner-b';
-          const stopActive = activeOrder && ['STOP_ACTIVATED', 'DESTINATION_ARRIVED', 'DELIVERY_COMPLETED'].includes(activeOrder.status);
-          const hasMemory = (inspectData?.voiceContributions?.length ?? 0) > 0;
-          const steps = isA
-            ? [
-              { label: '1. Activate Stop', done: Boolean(stopActive) },
-              { label: '2. Advance Route', done: progressM >= 60 || hasMemory },
-              { label: '3. Park Safely', done: safetyState === 'SAFELY_PARKED' || hasMemory },
-              { label: '4. Contribute Voice', done: hasMemory },
-            ]
-            : isB
-              ? [
-                { label: '1. Fuzzy Address Match', done: Boolean(addressEvidence) },
-                { label: '2. Activate Stop', done: Boolean(stopActive) },
-                { label: '3. Hindi Reuse', done: spokenHistory.some((s) => s.language === 'hi' && s.source !== 'BASELINE_ROUTING') || progressM >= 150 },
-              ]
-              : [
-                { label: '1. Activate Stop', done: Boolean(stopActive) },
-                { label: '2. Landmark Shared (TA)', done: spokenHistory.some((s) => s.source !== 'BASELINE_ROUTING') || progressM >= 150 },
-                { label: '3. Wrong Turn Excluded', done: (inspectData?.retrievalAudit?.routeAudit?.some((r) => r.status === 'EXCLUDED') ?? false) },
-              ];
-          return (
-            <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-50 px-3 py-2 border border-dv-border text-[11px]">
-              {steps.map((st, idx) => (
-                <span key={st.label} className="inline-flex items-center gap-1.5">
-                  <span
-                    className={`rounded-full px-2 py-0.5 font-semibold ${st.done
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-white text-dv-text-secondary border border-dv-border'
-                      }`}
-                  >
-                    {st.done ? '✓ ' : ''}
-                    {st.label}
-                  </span>
-                  {idx < steps.length - 1 && <span className="text-slate-300">→</span>}
-                </span>
-              ))}
+            <div className="flex items-center gap-2 text-sm font-bold text-dv-text">
+              <Navigation className="h-4 w-4 text-dv-primary" />
+              GPS Controls
+              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-dv-text-secondary">
+                {totalLengthM > 0 ? `${Math.round(progressM)} / ${Math.round(totalLengthM)} m` : 'Awaiting route'}
+              </span>
             </div>
-          );
-        })()}
-      </div>
+            {simOpen ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
+          </button>
 
-      {/* ═══ GPS Simulator ═══ */}
-      <div className="rounded-[var(--radius-card)] border border-dv-border bg-dv-surface shadow-sm">
-        <button
-          type="button"
-          onClick={() => setSimOpen(!simOpen)}
-          className="flex w-full items-center justify-between p-4 text-left"
-        >
-          <div className="flex items-center gap-2 text-sm font-bold text-dv-text">
-            <Navigation className="h-4 w-4 text-dv-primary" />
-            GPS Simulation
-            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-mono text-dv-text-secondary">
-              {totalLengthM > 0 ? `${Math.round(progressM)} / ${Math.round(totalLengthM)} m` : 'Awaiting active route'}
-            </span>
-          </div>
-          {simOpen ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
-        </button>
-
-        {simOpen && (
-          <div className="border-t border-dv-border p-4 space-y-3">
-            {/* Scrubber */}
-            <input
-              type="range"
-              min={0}
-              max={Math.max(10, Math.round(totalLengthM))}
-              value={Math.round(progressM)}
+          {simOpen && (
+            <div className="px-4 pb-4 space-y-3">
+              {/* Scrubber */}
+              <input
+                type="range"
+                min={0}
+                max={Math.max(10, Math.round(totalLengthM))}
+                value={Math.round(progressM)}
               disabled={!activeOrder?.route}
               onChange={(e) => onScrubProgress(Number(e.target.value))}
               className="w-full"
@@ -416,34 +432,19 @@ export function DemoControlCentre({
                 )}
               </div>
             )}
-          </div>
-        )}
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* ═══ System Capabilities (compact pills) ═══ */}
-      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-        <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-dv-text-secondary">
-          {capabilities.operationalModeLabel}
-        </span>
-        <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-800 border border-emerald-200">
-          NLU: {capabilities.nlu.geminiConfigured ? 'Gemini + Fallback' : 'Deterministic'}
-        </span>
-        <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-dv-text-secondary">
-          TTS: {capabilities.speechOutput.neuralTtsConfigured ? capabilities.speechOutput.neuralTtsProvider : 'Browser + eSpeak'}
-        </span>
-        <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-dv-text-secondary">
-          Map: {mapEngineStatus}
-        </span>
-      </div>
-
-      {/* ═══ Evidence Inspector Tabs ═══ */}
-      <div className="rounded-[var(--radius-card)] border border-dv-border bg-dv-surface shadow-sm">
-        <div className="flex gap-1 border-b border-dv-border p-2">
+      {/* ═══ Evidence & Shared Knowledge Panel ═══ */}
+      <div className="rounded-xl border border-dv-border bg-dv-surface">
+        <div className="flex flex-wrap gap-1 border-b border-dv-border p-2">
           {([
+            ['inspector', 'Shared Knowledge', Database],
             ['address', 'Address Match', FileSearch],
             ['nlu', 'Voice Activity', MessageSquare],
-            ['history', `Instructions (${spokenHistory.length})`, Activity],
-            ['inspector', 'Shared Memory', Database],
+            ['history', `Spoken Log (${spokenHistory.length})`, Activity],
           ] as const).map(([id, label, Icon]) => (
             <button
               key={id}
@@ -692,6 +693,27 @@ export function DemoControlCentre({
             />
           )}
         </div>
+
+        {/* Technical Capabilities & Runtime Metadata — collapsed by default */}
+        <details className="border-t border-dv-border px-4 py-2.5 text-xs">
+          <summary className="cursor-pointer font-medium text-dv-text-secondary hover:text-dv-text">
+            System &amp; technical status
+          </summary>
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-dv-text-secondary">
+              {capabilities.operationalModeLabel}
+            </span>
+            <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-800 border border-emerald-200">
+              NLU: {capabilities.nlu.geminiConfigured ? 'Gemini + Fallback' : 'Deterministic'}
+            </span>
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-dv-text-secondary">
+              TTS: {capabilities.speechOutput.neuralTtsConfigured ? capabilities.speechOutput.neuralTtsProvider : 'Browser + eSpeak'}
+            </span>
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-dv-text-secondary">
+              Map: {mapEngineStatus}
+            </span>
+          </div>
+        </details>
       </div>
     </div>
   );

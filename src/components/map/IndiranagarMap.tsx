@@ -3,7 +3,7 @@
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type * as maplibreglType from 'maplibre-gl';
-import { Compass, Layers, Maximize2, Wifi, WifiOff, AlertTriangle } from 'lucide-react';
+import { Compass, Layers, Maximize2, Wifi, WifiOff, AlertTriangle, X } from 'lucide-react';
 import type { ComputedRoute } from '@/lib/geo/routing/provider';
 import {
   buildActiveRouteGeoJson,
@@ -33,6 +33,7 @@ export interface IndiranagarMapProps {
     description: string | null;
     reliabilityLabel: string;
     conflictWarning: boolean;
+    unitNotes?: string[];
   } | null;
   landmarks: MapEligibleLandmark[];
   maneuverMarkers: MapManeuverMarker[];
@@ -55,10 +56,20 @@ function createPinElement(
   title: string,
   glyph: string,
   compactCaption = title,
-  ringHex = '#ffffff'
+  ringHex = '#ffffff',
+  onSelect?: () => void
 ): HTMLElement {
-  const wrap = document.createElement('div');
-  wrap.className = 'flex flex-col items-center pointer-events-auto select-none';
+  const wrap = document.createElement(onSelect ? 'button' : 'div');
+  if (wrap instanceof HTMLButtonElement) {
+    wrap.type = 'button';
+    wrap.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      onSelect?.();
+    });
+  }
+  wrap.className = `flex flex-col items-center pointer-events-auto select-none ${
+    onSelect ? 'cursor-pointer focus:outline-none' : ''
+  }`;
   wrap.title = title;
 
   const badge = document.createElement('div');
@@ -66,7 +77,7 @@ function createPinElement(
   badge.style.border = `2px solid ${ringHex}`;
   badge.style.boxShadow = '0 2px 6px rgba(15,23,42,0.4)';
   badge.className =
-    'flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-bold text-white';
+    'flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-bold text-white transition-transform hover:scale-105';
   badge.textContent = glyph;
 
   const caption = document.createElement('span');
@@ -149,10 +160,27 @@ export function IndiranagarMap({
   };
 
   const [followRider, setFollowRider] = useState(false);
+  const [selectedMarker, setSelectedMarker] = useState<
+    | { kind: 'landmark'; data: MapEligibleLandmark }
+    | { kind: 'entrance'; data: NonNullable<IndiranagarMapProps['observedEntrance']> }
+    | null
+  >(null);
   const [engineMode, setEngineMode] = useState<'online-tiles' | 'offline-geojson' | 'webgl-unavailable'>(
     forceOfflineGeoJson ? 'offline-geojson' : 'online-tiles'
   );
   const [styleLoadedVersion, setStyleLoadedVersion] = useState(0);
+
+  // Clear stale selection if order resets or landmark is no longer in context
+  useEffect(() => {
+    setSelectedMarker((prev) => {
+      if (!prev) return null;
+      if (prev.kind === 'landmark') {
+        const refreshed = landmarks.find((l) => l.landmarkId === prev.data.landmarkId);
+        return refreshed ? { kind: 'landmark', data: refreshed } : null;
+      }
+      return observedEntrance ? { kind: 'entrance', data: observedEntrance } : null;
+    });
+  }, [orderId, landmarks, observedEntrance]);
 
   const syncCustomSourcesAndLayers = useCallback((map: maplibreglType.Map, mode: 'online-tiles' | 'offline-geojson') => {
     if (!styleReadyRef.current) return;
@@ -486,7 +514,9 @@ export function IndiranagarMap({
               ? `${observedEntrance.reliabilityLabel}: ${observedEntrance.description}`
               : observedEntrance.reliabilityLabel,
             observedEntrance.conflictWarning ? '!' : 'E',
-            observedEntrance.conflictWarning ? 'Entrance Conflict' : 'Observed Entrance'
+            observedEntrance.conflictWarning ? 'Entrance Conflict' : 'Observed Entrance',
+            '#ffffff',
+            () => setSelectedMarker({ kind: 'entrance', data: observedEntrance })
           ),
           anchor: 'top',
         })
@@ -499,10 +529,12 @@ export function IndiranagarMap({
       markersRef.current.push(
         new maplibregl.Marker({
           element: createPinElement(
-            lm.conflictWarning ? '#e11d48' : '#0f766e',
+            lm.conflictWarning ? '#e11d48' : '#0D9488',
             `${lm.name} (${lm.reliabilityLabel})`,
             'L',
-            lm.name
+            lm.name,
+            '#CCFBF1',
+            () => setSelectedMarker({ kind: 'landmark', data: lm })
           ),
           anchor: 'bottom',
         })
@@ -567,7 +599,7 @@ export function IndiranagarMap({
 
   if (engineMode === 'webgl-unavailable') {
     return (
-      <div className="flex h-[290px] w-full flex-col items-center justify-center rounded-xl border border-amber-300 bg-slate-100 p-4 text-center sm:h-[360px]">
+      <div className="flex h-[340px] w-full flex-col items-center justify-center rounded-xl border border-amber-300 bg-slate-100 p-4 text-center sm:h-[440px] lg:h-[520px]">
         <AlertTriangle className="h-7 w-7 text-amber-600" />
         <p className="mt-2 text-sm font-semibold text-slate-900">
           Map Display Unavailable (No WebGL Context)
@@ -581,7 +613,7 @@ export function IndiranagarMap({
   }
 
   return (
-    <div className="relative h-[320px] w-full overflow-hidden rounded-[var(--radius-card)] border border-dv-border bg-slate-100 sm:h-[400px] lg:h-[440px]">
+    <div className="relative h-[360px] w-full overflow-hidden rounded-[var(--radius-card)] border border-dv-border bg-slate-100 sm:h-[460px] lg:h-[520px] xl:h-[560px]">
       <div ref={containerRef} className="h-full w-full" />
 
       {!network && (
@@ -645,6 +677,72 @@ export function IndiranagarMap({
           {followRider ? 'Following' : 'Follow'}
         </button>
       </div>
+
+      {/* Selected Landmark / Entrance Inspection Overlay */}
+      {selectedMarker && (
+        <div className="absolute left-2.5 bottom-12 z-10 w-[min(320px,calc(100%-20px))] rounded-xl border border-teal-200 bg-white/95 p-3 text-xs text-dv-text shadow-md backdrop-blur-[2px]">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-bold text-dv-text">
+                  {selectedMarker.kind === 'landmark' ? selectedMarker.data.name : 'Observed Entrance'}
+                </span>
+                {selectedMarker.kind === 'landmark' && (
+                  <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-dv-teal border border-teal-200">
+                    {selectedMarker.data.category}
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-[11px] font-medium text-dv-teal">
+                {selectedMarker.data.reliabilityLabel}
+                {selectedMarker.kind === 'landmark' && selectedMarker.data.verificationCount !== undefined
+                  ? ` (${selectedMarker.data.verificationCount}x)`
+                  : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="Close marker details"
+              onClick={() => setSelectedMarker(null)}
+              className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {selectedMarker.kind === 'landmark' ? (
+            <div className="mt-2 space-y-1 text-[11px] text-dv-text-secondary">
+              {selectedMarker.data.description && (
+                <p className="text-dv-text">&ldquo;{selectedMarker.data.description}&rdquo;</p>
+              )}
+              {selectedMarker.data.associatedDirections && selectedMarker.data.associatedDirections.length > 0 && (
+                <p>
+                  <span className="font-semibold text-dv-text">Directions:</span>{' '}
+                  {selectedMarker.data.associatedDirections.join(' · ')}
+                </p>
+              )}
+              <p>
+                <span className="font-semibold text-dv-text">Provenance:</span>{' '}
+                {selectedMarker.data.contributorName
+                  ? `Contributed by ${selectedMarker.data.contributorName}`
+                  : 'Rider-contributed shared knowledge'}
+              </p>
+            </div>
+          ) : (
+            <div className="mt-2 space-y-1 text-[11px] text-dv-text-secondary">
+              {selectedMarker.data.description && (
+                <p className="text-dv-text">{selectedMarker.data.description}</p>
+              )}
+              {selectedMarker.data.unitNotes && selectedMarker.data.unitNotes.length > 0 && (
+                <p>
+                  <span className="font-semibold text-dv-text">Unit notes:</span>{' '}
+                  {selectedMarker.data.unitNotes.join('; ')}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Bottom Compact Legend & OSM Attribution */}
       <div className="pointer-events-none absolute bottom-2 left-2 right-2 flex flex-wrap items-end justify-between gap-2">

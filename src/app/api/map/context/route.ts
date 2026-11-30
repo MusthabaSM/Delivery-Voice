@@ -92,13 +92,20 @@ export async function GET(request: Request) {
         currentProgressM: parsed.data.progressM,
       });
 
-      // Contextual landmark coordinates ONLY for eligible routeCues on the active route
+      // Contextual landmark coordinates & provenance ONLY for eligible routeCues on the active route
       const lmIds = Array.from(
         new Set(retrieval.routeCues.map((c) => c.landmarkId).filter((v): v is string => Boolean(v)))
       );
-      const lmCoordMap = new Map<
+      const lmMetaMap = new Map<
         string,
-        { lat: number; lng: number; verificationCount: number; status: string }
+        {
+          lat: number;
+          lng: number;
+          verificationCount: number;
+          status: string;
+          description: string | null;
+          contributorName: string | null;
+        }
       >();
 
       if (lmIds.length > 0) {
@@ -108,25 +115,56 @@ export async function GET(request: Request) {
           lng: number | null;
           verification_count: number;
           status: string;
+          raw_transcript: string | null;
+          contributor_name: string | null;
         }>(
           `SELECT
-             id, verification_count, status,
-             ST_Y(landmark_anchor::geometry) AS lat,
-             ST_X(landmark_anchor::geometry) AS lng
-           FROM landmarks
-           WHERE id = ANY($1::uuid[]) AND status <> 'OUTDATED'`,
+             l.id, l.verification_count, l.status,
+             ST_Y(l.landmark_anchor::geometry) AS lat,
+             ST_X(l.landmark_anchor::geometry) AS lng,
+             vc.raw_transcript,
+             dp.display_name AS contributor_name
+           FROM landmarks l
+           LEFT JOIN voice_contributions vc ON vc.id = l.source_contribution_id
+           LEFT JOIN delivery_partners dp ON dp.id = vc.contributor_partner_id
+           WHERE l.id = ANY($1::uuid[]) AND l.status <> 'OUTDATED'`,
           [lmIds]
         );
         for (const r of lmRes.rows) {
           if (r.lat !== null && r.lng !== null) {
-            lmCoordMap.set(r.id, {
+            lmMetaMap.set(r.id, {
               lat: r.lat,
               lng: r.lng,
               verificationCount: r.verification_count,
               status: r.status,
+              description: r.raw_transcript,
+              contributorName: r.contributor_name,
             });
           }
         }
+      }
+
+      const directionsByLandmark = new Map<string, string[]>();
+      for (const rc of retrieval.routeCues) {
+        if (!rc.landmarkId) continue;
+        const noteText =
+          typeof rc.semanticPayload?.note === 'string' && rc.semanticPayload.note.trim()
+            ? rc.semanticPayload.note.trim()
+            : null;
+        const actionLabel =
+          rc.actionType === 'TURN_RIGHT'
+            ? 'Turn right'
+            : rc.actionType === 'TURN_LEFT'
+              ? 'Turn left'
+              : rc.actionType === 'GO_STRAIGHT'
+                ? 'Continue straight'
+                : rc.actionType === 'U_TURN'
+                  ? 'Make U-turn'
+                  : 'Landmark pass-by';
+        const desc = noteText ?? actionLabel;
+        const list = directionsByLandmark.get(rc.landmarkId) ?? [];
+        if (!list.includes(desc)) list.push(desc);
+        directionsByLandmark.set(rc.landmarkId, list);
       }
 
       // Query maneuver/announcement coords ONLY for eligible routeCues
@@ -167,12 +205,12 @@ export async function GET(request: Request) {
       const eligibleLandmarks = Array.from(
         new Map(
           retrieval.routeCues
-            .filter((rc) => rc.landmarkId && lmCoordMap.has(rc.landmarkId))
+            .filter((rc) => rc.landmarkId && lmMetaMap.has(rc.landmarkId))
             .map((rc) => {
-              const coord = lmCoordMap.get(rc.landmarkId!)!;
+              const meta = lmMetaMap.get(rc.landmarkId!)!;
               const reliabilityLabel = rc.conflictWarning
                 ? 'Conflicting Information'
-                : rc.landmarkStatus === 'CONFIRMED' || coord.verificationCount >= 2
+                : rc.landmarkStatus === 'CONFIRMED' || meta.verificationCount >= 2
                   ? 'Independently Confirmed Landmark'
                   : 'Rider-Observed Landmark (Unconfirmed)';
               return [
@@ -181,11 +219,16 @@ export async function GET(request: Request) {
                   landmarkId: rc.landmarkId!,
                   name: rc.landmarkName ?? 'Landmark',
                   category: rc.landmarkCategory ?? 'OTHER',
-                  lat: coord.lat,
-                  lng: coord.lng,
-                  reliabilityState: rc.landmarkStatus ?? coord.status,
+                  lat: meta.lat,
+                  lng: meta.lng,
+                  reliabilityState: rc.landmarkStatus ?? meta.status,
                   reliabilityLabel,
                   conflictWarning: rc.conflictWarning,
+                  description: meta.description,
+                  associatedDirections: directionsByLandmark.get(rc.landmarkId!) ?? [],
+                  contributorName: meta.contributorName,
+                  verificationCount: meta.verificationCount,
+                  landmarkProgressM: rc.landmarkProgressM,
                 },
               ];
             })

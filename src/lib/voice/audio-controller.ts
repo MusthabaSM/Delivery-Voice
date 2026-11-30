@@ -51,6 +51,12 @@ export class VoicePlaybackController {
   private activeAudioUrl: string | null = null;
   private activeTtsAbort: AbortController | null = null;
   private activePlayResolve: ((res: { ok: boolean; outcome: QueueItemLifecycle; reason?: string }) => void) | null = null;
+  private speakingListener: ((speaking: boolean, spokenText?: string) => void) | null = null;
+
+  /** Registers a listener invoked whenever active TTS output starts or stops. */
+  setSpeakingListener(listener: ((speaking: boolean, spokenText?: string) => void) | null): void {
+    this.speakingListener = listener;
+  }
 
   isAudioUnlocked(): boolean {
     return this.audioUnlocked;
@@ -123,6 +129,7 @@ export class VoicePlaybackController {
     }
 
     this.queue.reset();
+    this.speakingListener?.(false);
   }
 
   getGeneration(): number {
@@ -165,6 +172,27 @@ export class VoicePlaybackController {
       return { ok: false, outcome: 'BLOCKED_AUTOPLAY', reason: 'blocked_by_autoplay' };
     }
 
+    this.speakingListener?.(true, cue.spokenText);
+    try {
+      return await this.executePlayback(cue, myGen, opts);
+    } finally {
+      this.speakingListener?.(false);
+    }
+  }
+
+  private async executePlayback(
+    cue: OrchestratedCue,
+    myGen: number,
+    opts?: {
+      onResolved?: (meta: {
+        ttsProvider: string;
+        fallbackUsed: boolean;
+        fallbackReason: string | null;
+        outcome: QueueItemLifecycle;
+        reason?: string;
+      }) => void;
+    }
+  ): Promise<{ ok: boolean; outcome: QueueItemLifecycle; reason?: string }> {
     // 1. Browser SpeechSynthesis when matching voice is verified present
     const matchingVoice = findMatchingBrowserVoice(cue.language);
     if (matchingVoice && 'speechSynthesis' in window) {
