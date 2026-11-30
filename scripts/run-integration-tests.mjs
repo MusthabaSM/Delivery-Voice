@@ -47,6 +47,9 @@ function main() {
     );
   }
 
+  // Keep test DB planner stats & dead tuples healthy across repeated TRUNCATE+reseed runs
+  run(`docker compose exec -T db psql -U deliveryvoice -d deliveryvoice_test -c "VACUUM ANALYZE;"`);
+
   const testDbUrl = 'postgres://deliveryvoice:deliveryvoice@db:5432/deliveryvoice_test';
   execFileSync(
     'docker',

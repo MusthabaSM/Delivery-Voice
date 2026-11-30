@@ -301,9 +301,8 @@ export function RiderModeCockpit({
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <div
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl sm:h-12 sm:w-12 ${
-                isOffRoute ? 'bg-rose-600' : 'bg-dv-primary'
-              }`}
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl sm:h-12 sm:w-12 ${isOffRoute ? 'bg-rose-600' : 'bg-dv-primary'
+                }`}
             >
               <ManeuverIcon className="h-6 w-6 text-white sm:h-7 sm:w-7" />
             </div>
@@ -411,11 +410,10 @@ export function RiderModeCockpit({
               type="button"
               disabled={!canContribute}
               onClick={() => void onOpenVoiceCapture()}
-              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-card)] px-4 py-2 text-sm font-bold transition-colors ${
-                canContribute
-                  ? 'bg-dv-teal text-white hover:bg-teal-600 shadow-sm'
-                  : 'cursor-not-allowed bg-slate-100 text-slate-400'
-              }`}
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-card)] px-4 py-2 text-sm font-bold transition-colors ${canContribute
+                ? 'bg-dv-teal text-white hover:bg-teal-600 shadow-sm'
+                : 'cursor-not-allowed bg-slate-100 text-slate-400'
+                }`}
             >
               <Mic className="h-4 w-4" />
               Contribute
@@ -424,11 +422,10 @@ export function RiderModeCockpit({
               type="button"
               disabled={!isParked || !latestSpoken}
               onClick={() => void onRepeatInstruction()}
-              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-card)] border px-3 py-2 text-sm font-semibold transition-colors ${
-                isParked && latestSpoken
-                  ? 'border-dv-border bg-dv-surface text-dv-text hover:bg-slate-50'
-                  : 'cursor-not-allowed border-slate-100 bg-slate-50 text-slate-300'
-              }`}
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-card)] border px-3 py-2 text-sm font-semibold transition-colors ${isParked && latestSpoken
+                ? 'border-dv-border bg-dv-surface text-dv-text hover:bg-slate-50'
+                : 'cursor-not-allowed border-slate-100 bg-slate-50 text-slate-300'
+                }`}
             >
               {latestSpoken ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
               Repeat
@@ -489,9 +486,8 @@ export function RiderModeCockpit({
                 <button
                   type="button"
                   onClick={() => (listening ? recRef.current?.stop() : startBrowserStt())}
-                  className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-white transition-colors ${
-                    listening ? 'bg-rose-600 hover:bg-rose-700' : 'bg-slate-800 hover:bg-slate-700'
-                  }`}
+                  className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-white transition-colors ${listening ? 'bg-rose-600 hover:bg-rose-700' : 'bg-slate-800 hover:bg-slate-700'
+                    }`}
                 >
                   {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
                   {listening ? 'Stop' : 'Browser Mic'}
@@ -514,11 +510,10 @@ export function RiderModeCockpit({
         {/* Voice result feedback */}
         {voiceSubmitResult && (
           <div
-            className={`flex items-start gap-2 rounded-lg border px-3 py-2.5 text-sm ${
-              voiceSubmitResult.error || voiceSubmitResult.status === 'NEEDS_CLARIFICATION'
-                ? 'border-amber-200 bg-amber-50 text-amber-900'
-                : 'border-emerald-200 bg-emerald-50 text-emerald-900'
-            }`}
+            className={`flex items-start gap-2 rounded-lg border px-3 py-2.5 text-sm ${voiceSubmitResult.error || voiceSubmitResult.status === 'NEEDS_CLARIFICATION'
+              ? 'border-amber-200 bg-amber-50 text-amber-900'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              }`}
           >
             {voiceSubmitResult.error || voiceSubmitResult.status === 'NEEDS_CLARIFICATION' ? (
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
@@ -574,11 +569,10 @@ export function RiderModeCockpit({
                   key={l}
                   type="button"
                   onClick={() => void onChangePartnerLanguage(l)}
-                  className={`min-h-[32px] rounded-lg px-2 py-1 text-xs font-semibold transition-colors ${
-                    partnerLang === l
-                      ? 'bg-dv-primary text-white'
-                      : 'bg-slate-100 text-dv-text-secondary hover:bg-slate-200'
-                  }`}
+                  className={`min-h-[32px] rounded-lg px-2 py-1 text-xs font-semibold transition-colors ${partnerLang === l
+                    ? 'bg-dv-primary text-white'
+                    : 'bg-slate-100 text-dv-text-secondary hover:bg-slate-200'
+                    }`}
                 >
                   {l === 'en' ? 'EN' : l === 'ta' ? 'TA' : 'HI'}
                 </button>
@@ -652,11 +646,10 @@ export function RiderModeCockpit({
                     key={ord.id}
                     type="button"
                     onClick={() => onSelectActiveOrder(ord.id)}
-                    className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
-                      ord.id === activeOrder.id
-                        ? 'border-dv-primary bg-blue-50'
-                        : 'border-dv-border bg-dv-surface hover:bg-slate-50'
-                    }`}
+                    className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors ${ord.id === activeOrder.id
+                      ? 'border-dv-primary bg-blue-50'
+                      : 'border-dv-border bg-dv-surface hover:bg-slate-50'
+                      }`}
                   >
                     <span className="truncate font-medium text-dv-text">
                       #{ord.queuePosition} {ord.externalOrderId} · {ord.rawAddressText}

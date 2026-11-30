@@ -39,9 +39,18 @@ interface BaselineFile {
   }>;
 }
 
+let cachedBaseline: BaselineFile | null = null;
+
+function loadBaselineFixture(): BaselineFile {
+  if (!cachedBaseline) {
+    const baselinePath = path.join(process.cwd(), 'scripts', 'baseline-indiranagar.json');
+    cachedBaseline = JSON.parse(fs.readFileSync(baselinePath, 'utf8')) as BaselineFile;
+  }
+  return cachedBaseline;
+}
+
 export async function resetAndReseedDemoDatabase(client: PoolClient): Promise<Record<string, number>> {
-  const baselinePath = path.join(process.cwd(), 'scripts', 'baseline-indiranagar.json');
-  const baseline = JSON.parse(fs.readFileSync(baselinePath, 'utf8')) as BaselineFile;
+  const baseline = loadBaselineFixture();
 
   await client.query(`
     TRUNCATE TABLE
@@ -66,90 +75,125 @@ export async function resetAndReseedDemoDatabase(client: PoolClient): Promise<Re
     CASCADE;
   `);
 
-  for (const node of baseline.nodes) {
-    await client.query(
-      `INSERT INTO road_nodes (id, osm_node_id, intersection_label, location)
-       VALUES ($1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography)`,
-      [node.id, node.osmId, node.label, node.lng, node.lat]
-    );
-  }
+  await client.query(
+    `INSERT INTO road_nodes (id, osm_node_id, intersection_label, location)
+     SELECT u.id, u.osm_id, u.label, ST_SetSRID(ST_MakePoint(u.lng, u.lat), 4326)::geography
+     FROM UNNEST($1::text[], $2::bigint[], $3::text[], $4::double precision[], $5::double precision[])
+       AS u(id, osm_id, label, lng, lat)`,
+    [
+      baseline.nodes.map((n) => n.id),
+      baseline.nodes.map((n) => n.osmId),
+      baseline.nodes.map((n) => n.label),
+      baseline.nodes.map((n) => n.lng),
+      baseline.nodes.map((n) => n.lat),
+    ]
+  );
 
-  for (const seg of baseline.segments) {
-    const wkt = `LINESTRING(${seg.points.map(([lng, lat]) => `${lng} ${lat}`).join(', ')})`;
-    await client.query(
-      `INSERT INTO road_segments (
-         id, osm_way_id, road_name, highway_type, from_node_id, to_node_id,
-         is_oneway, forward_bearing_deg, reverse_bearing_deg, length_m, geom
-       )
-       VALUES (
-         $1, $2, $3, $4, $5, $6, FALSE,
-         DEGREES(ST_Azimuth(ST_StartPoint(ST_GeomFromText($7, 4326)), ST_EndPoint(ST_GeomFromText($7, 4326)))),
-         MOD((DEGREES(ST_Azimuth(ST_StartPoint(ST_GeomFromText($7, 4326)), ST_EndPoint(ST_GeomFromText($7, 4326)))) + 180.0)::numeric, 360.0)::double precision,
-         ST_Length(ST_GeogFromText($7)),
-         ST_GeogFromText($7)
-       )`,
-      [seg.id, seg.osmWayId, seg.roadName, seg.highwayType, seg.fromNodeId, seg.toNodeId, wkt]
-    );
-  }
+  const wkts = baseline.segments.map(
+    (seg) => `LINESTRING(${seg.points.map(([lng, lat]) => `${lng} ${lat}`).join(', ')})`
+  );
+  await client.query(
+    `INSERT INTO road_segments (
+       id, osm_way_id, road_name, highway_type, from_node_id, to_node_id,
+       is_oneway, forward_bearing_deg, reverse_bearing_deg, length_m, geom
+     )
+     SELECT
+       u.id, u.osm_way_id, u.road_name, u.highway_type, u.from_node_id, u.to_node_id, FALSE,
+       DEGREES(ST_Azimuth(ST_StartPoint(ST_GeomFromText(u.wkt, 4326)), ST_EndPoint(ST_GeomFromText(u.wkt, 4326)))),
+       MOD((DEGREES(ST_Azimuth(ST_StartPoint(ST_GeomFromText(u.wkt, 4326)), ST_EndPoint(ST_GeomFromText(u.wkt, 4326)))) + 180.0)::numeric, 360.0)::double precision,
+       ST_Length(ST_GeogFromText(u.wkt)),
+       ST_GeogFromText(u.wkt)
+     FROM UNNEST($1::text[], $2::bigint[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
+       AS u(id, osm_way_id, road_name, highway_type, from_node_id, to_node_id, wkt)`,
+    [
+      baseline.segments.map((s) => s.id),
+      baseline.segments.map((s) => s.osmWayId),
+      baseline.segments.map((s) => s.roadName),
+      baseline.segments.map((s) => s.highwayType),
+      baseline.segments.map((s) => s.fromNodeId),
+      baseline.segments.map((s) => s.toNodeId),
+      wkts,
+    ]
+  );
 
-  for (const p of baseline.partners) {
-    await client.query(
-      `INSERT INTO delivery_partners (id, display_name, preferred_language) VALUES ($1, $2, $3)`,
-      [p.id, p.name, p.lang]
-    );
-    await client.query(
-      `INSERT INTO partner_sessions (partner_id, safety_state, speed_kmh, context_epoch)
-       VALUES ($1, 'MOVING', 0, (FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000))::bigint)`,
-      [p.id]
-    );
-  }
+  await client.query(
+    `INSERT INTO delivery_partners (id, display_name, preferred_language)
+     SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[])`,
+    [
+      baseline.partners.map((p) => p.id),
+      baseline.partners.map((p) => p.name),
+      baseline.partners.map((p) => p.lang),
+    ]
+  );
 
-  for (const a of baseline.addresses) {
-    await client.query(
-      `INSERT INTO physical_addresses (
-         id, canonical_house_num, canonical_building, canonical_street,
-         canonical_locality, postal_code, normalized_text,
-         building_entrance_geog, building_entrance_desc, entrance_confidence, is_demo_fixture
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, NULL, 'UNVERIFIED', TRUE)`,
-      [a.id, a.house, a.building, a.street, a.locality, a.pin, a.norm]
-    );
-  }
+  await client.query(
+    `INSERT INTO partner_sessions (partner_id, safety_state, speed_kmh, context_epoch)
+     SELECT id, 'MOVING', 0, (FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000))::bigint
+     FROM UNNEST($1::text[]) AS u(id)`,
+    [baseline.partners.map((p) => p.id)]
+  );
 
-  for (const u of baseline.units) {
-    await client.query(
-      `INSERT INTO address_units (id, physical_address_id, unit_number, normalized_unit) VALUES ($1, $2, $3, $4)`,
-      [u.id, u.addressId, u.unit, u.norm]
-    );
-  }
+  await client.query(
+    `INSERT INTO physical_addresses (
+       id, canonical_house_num, canonical_building, canonical_street,
+       canonical_locality, postal_code, normalized_text,
+       building_entrance_geog, building_entrance_desc, entrance_confidence, is_demo_fixture
+     )
+     SELECT u.id, u.house, u.building, u.street, u.locality, u.pin, u.norm,
+            NULL, NULL, 'UNVERIFIED', TRUE
+     FROM UNNEST($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
+       AS u(id, house, building, street, locality, pin, norm)`,
+    [
+      baseline.addresses.map((a) => a.id),
+      baseline.addresses.map((a) => a.house),
+      baseline.addresses.map((a) => a.building),
+      baseline.addresses.map((a) => a.street),
+      baseline.addresses.map((a) => a.locality),
+      baseline.addresses.map((a) => a.pin),
+      baseline.addresses.map((a) => a.norm),
+    ]
+  );
 
-  for (const o of baseline.orders) {
-    await client.query(
-      `INSERT INTO delivery_orders (
-         id, platform_name, external_order_id, partner_id, queue_position, status,
-         pickup_name, pickup_geog, raw_address_text, raw_unit_text, customer_pin_geog
-       )
-       VALUES (
-         $1, $2, $3, $4, 1, 'ASSIGNED', $5,
-         ST_SetSRID(ST_MakePoint($6, $7), 4326)::geography,
-         $8, $9,
-         ST_SetSRID(ST_MakePoint($10, $11), 4326)::geography
-       )`,
-      [
-        o.id,
-        o.platform,
-        o.extId,
-        o.partnerId,
-        o.pickupName,
-        o.pickupLng,
-        o.pickupLat,
-        o.address,
-        o.unit,
-        o.pinLng,
-        o.pinLat,
-      ]
-    );
-  }
+  await client.query(
+    `INSERT INTO address_units (id, physical_address_id, unit_number, normalized_unit)
+     SELECT * FROM UNNEST($1::uuid[], $2::uuid[], $3::text[], $4::text[])`,
+    [
+      baseline.units.map((u) => u.id),
+      baseline.units.map((u) => u.addressId),
+      baseline.units.map((u) => u.unit),
+      baseline.units.map((u) => u.norm),
+    ]
+  );
+
+  await client.query(
+    `INSERT INTO delivery_orders (
+       id, platform_name, external_order_id, partner_id, queue_position, status,
+       pickup_name, pickup_geog, raw_address_text, raw_unit_text, customer_pin_geog
+     )
+     SELECT
+       u.id, u.platform, u.ext_id, u.partner_id, 1, 'ASSIGNED', u.pickup_name,
+       ST_SetSRID(ST_MakePoint(u.pickup_lng, u.pickup_lat), 4326)::geography,
+       u.address, u.unit,
+       ST_SetSRID(ST_MakePoint(u.pin_lng, u.pin_lat), 4326)::geography
+     FROM UNNEST(
+       $1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[],
+       $6::double precision[], $7::double precision[], $8::text[], $9::text[],
+       $10::double precision[], $11::double precision[]
+     ) AS u(id, platform, ext_id, partner_id, pickup_name, pickup_lng, pickup_lat, address, unit, pin_lng, pin_lat)`,
+    [
+      baseline.orders.map((o) => o.id),
+      baseline.orders.map((o) => o.platform),
+      baseline.orders.map((o) => o.extId),
+      baseline.orders.map((o) => o.partnerId),
+      baseline.orders.map((o) => o.pickupName),
+      baseline.orders.map((o) => o.pickupLng),
+      baseline.orders.map((o) => o.pickupLat),
+      baseline.orders.map((o) => o.address),
+      baseline.orders.map((o) => o.unit),
+      baseline.orders.map((o) => o.pinLng),
+      baseline.orders.map((o) => o.pinLat),
+    ]
+  );
 
   return {
     roadNodes: baseline.nodes.length,

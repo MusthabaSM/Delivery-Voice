@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Map, Smartphone, Settings, Wrench } from 'lucide-react';
+import DeliveryJourney from '@/components/landing/DeliveryJourneyUniversal';
 import type { HealthData } from '@/components/Phase1DashboardClient';
 import type { OrderRecord } from '@/lib/delivery/lifecycle';
 import {
@@ -795,7 +796,7 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
               DV
             </div>
             <div>
-              <h1 className="text-sm font-bold text-dv-text">DeliveryVoice</h1>
+              <span className="block text-sm font-bold text-dv-text">DeliveryVoice</span>
               <p className="hidden text-[10px] text-dv-text-secondary sm:block">
                 Voice-first shared geographical memory
               </p>
@@ -854,8 +855,22 @@ export function DeliveryVoiceApp({ initialHealth }: { initialHealth: HealthData 
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="mx-auto max-w-[1440px] p-2.5 sm:p-4 lg:p-5">
+      {/* Hero Section — seamlessly integrated on page background */}
+      <section className="mx-auto max-w-[1440px] px-3 pt-4 pb-1 sm:px-4 sm:pt-5 lg:px-5">
+        <div className="mx-auto flex max-w-2xl flex-col items-center text-center gap-1.5">
+          <h1 className="text-2xl font-bold tracking-tight text-dv-text sm:text-3xl">
+            Beyond coordinates. Navigate with knowledge.
+          </h1>
+          <p className="text-sm text-dv-text-secondary sm:text-base">
+            Shared landmarks, local knowledge and voice guidance make every delivery easier.
+          </p>
+        </div>
+
+        <DeliveryJourney className="mt-2" hint={null} />
+      </section>
+
+      {/* Main Interactive Workspace */}
+      <main id="interactive-demo" className="mx-auto max-w-[1440px] px-2.5 pt-2 pb-4 sm:px-4 sm:pt-3 lg:px-5">
         {loadError && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-card)] border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900">
             <span>{loadError}</span>

@@ -169,11 +169,10 @@ export function DemoControlCentre({
                 key={sc.key}
                 type="button"
                 onClick={() => void onSelectScenario(sc.key)}
-                className={`rounded-[var(--radius-card)] border p-3 text-left transition-all ${
-                  selected
-                    ? 'border-dv-primary bg-blue-50 ring-1 ring-dv-primary'
-                    : 'border-dv-border bg-slate-50 hover:bg-slate-100'
-                }`}
+                className={`rounded-[var(--radius-card)] border p-3 text-left transition-all ${selected
+                  ? 'border-dv-primary bg-blue-50 ring-1 ring-dv-primary'
+                  : 'border-dv-border bg-slate-50 hover:bg-slate-100'
+                  }`}
               >
                 <div className="text-xs font-bold text-dv-text">
                   {sc.key} · {sc.label}
@@ -192,32 +191,31 @@ export function DemoControlCentre({
           const hasMemory = (inspectData?.voiceContributions?.length ?? 0) > 0;
           const steps = isA
             ? [
-                { label: '1. Activate Stop', done: Boolean(stopActive) },
-                { label: '2. Advance Route', done: progressM >= 60 || hasMemory },
-                { label: '3. Park Safely', done: safetyState === 'SAFELY_PARKED' || hasMemory },
-                { label: '4. Contribute Voice', done: hasMemory },
-              ]
+              { label: '1. Activate Stop', done: Boolean(stopActive) },
+              { label: '2. Advance Route', done: progressM >= 60 || hasMemory },
+              { label: '3. Park Safely', done: safetyState === 'SAFELY_PARKED' || hasMemory },
+              { label: '4. Contribute Voice', done: hasMemory },
+            ]
             : isB
               ? [
-                  { label: '1. Fuzzy Address Match', done: Boolean(addressEvidence) },
-                  { label: '2. Activate Stop', done: Boolean(stopActive) },
-                  { label: '3. Hindi Reuse', done: spokenHistory.some((s) => s.language === 'hi' && s.source !== 'BASELINE_ROUTING') || progressM >= 150 },
-                ]
+                { label: '1. Fuzzy Address Match', done: Boolean(addressEvidence) },
+                { label: '2. Activate Stop', done: Boolean(stopActive) },
+                { label: '3. Hindi Reuse', done: spokenHistory.some((s) => s.language === 'hi' && s.source !== 'BASELINE_ROUTING') || progressM >= 150 },
+              ]
               : [
-                  { label: '1. Activate Stop', done: Boolean(stopActive) },
-                  { label: '2. Landmark Shared (TA)', done: spokenHistory.some((s) => s.source !== 'BASELINE_ROUTING') || progressM >= 150 },
-                  { label: '3. Wrong Turn Excluded', done: (inspectData?.retrievalAudit?.routeAudit?.some((r) => r.status === 'EXCLUDED') ?? false) },
-                ];
+                { label: '1. Activate Stop', done: Boolean(stopActive) },
+                { label: '2. Landmark Shared (TA)', done: spokenHistory.some((s) => s.source !== 'BASELINE_ROUTING') || progressM >= 150 },
+                { label: '3. Wrong Turn Excluded', done: (inspectData?.retrievalAudit?.routeAudit?.some((r) => r.status === 'EXCLUDED') ?? false) },
+              ];
           return (
             <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-50 px-3 py-2 border border-dv-border text-[11px]">
               {steps.map((st, idx) => (
                 <span key={st.label} className="inline-flex items-center gap-1.5">
                   <span
-                    className={`rounded-full px-2 py-0.5 font-semibold ${
-                      st.done
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : 'bg-white text-dv-text-secondary border border-dv-border'
-                    }`}
+                    className={`rounded-full px-2 py-0.5 font-semibold ${st.done
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-white text-dv-text-secondary border border-dv-border'
+                      }`}
                   >
                     {st.done ? '✓ ' : ''}
                     {st.label}
@@ -298,11 +296,10 @@ export function DemoControlCentre({
                     key={spd}
                     type="button"
                     onClick={() => onChangeSpeed(spd)}
-                    className={`min-h-[32px] rounded-md px-2 py-1 font-mono font-semibold transition-colors ${
-                      speed === spd
-                        ? 'bg-dv-primary text-white'
-                        : 'text-dv-text-secondary hover:bg-white'
-                    }`}
+                    className={`min-h-[32px] rounded-md px-2 py-1 font-mono font-semibold transition-colors ${speed === spd
+                      ? 'bg-dv-primary text-white'
+                      : 'text-dv-text-secondary hover:bg-white'
+                      }`}
                   >
                     {spd}×
                   </button>
@@ -324,15 +321,14 @@ export function DemoControlCentre({
                     key={st}
                     type="button"
                     onClick={() => void onSetSafetyState(st)}
-                    className={`min-h-[32px] rounded-lg px-3 py-1 font-semibold transition-colors ${
-                      safetyState === st
-                        ? st === 'SAFELY_PARKED'
-                          ? 'bg-emerald-600 text-white'
-                          : st === 'STOPPED_IN_TRAFFIC'
-                            ? 'bg-amber-500 text-white'
-                            : 'bg-rose-500 text-white'
-                        : 'bg-slate-100 text-dv-text-secondary hover:bg-slate-200'
-                    }`}
+                    className={`min-h-[32px] rounded-lg px-3 py-1 font-semibold transition-colors ${safetyState === st
+                      ? st === 'SAFELY_PARKED'
+                        ? 'bg-emerald-600 text-white'
+                        : st === 'STOPPED_IN_TRAFFIC'
+                          ? 'bg-amber-500 text-white'
+                          : 'bg-rose-500 text-white'
+                      : 'bg-slate-100 text-dv-text-secondary hover:bg-slate-200'
+                      }`}
                   >
                     {labels[st]}
                   </button>
@@ -363,11 +359,10 @@ export function DemoControlCentre({
                       key={mode.label}
                       type="button"
                       onClick={() => onSetAccuracyMode(mode.acc, mode.jitter)}
-                      className={`rounded-lg px-2.5 py-1 font-medium transition-colors ${
-                        accuracyM === mode.acc && jitterEnabled === mode.jitter
-                          ? 'bg-slate-800 text-white'
-                          : 'bg-white text-dv-text-secondary border border-dv-border hover:bg-slate-100'
-                      }`}
+                      className={`rounded-lg px-2.5 py-1 font-medium transition-colors ${accuracyM === mode.acc && jitterEnabled === mode.jitter
+                        ? 'bg-slate-800 text-white'
+                        : 'bg-white text-dv-text-secondary border border-dv-border hover:bg-slate-100'
+                        }`}
                     >
                       {mode.label}
                     </button>
@@ -387,22 +382,20 @@ export function DemoControlCentre({
                     type="button"
                     disabled={!activeOrder?.route}
                     onClick={onToggleOffRoute}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-semibold transition-colors ${
-                      offRouteEnabled
-                        ? 'border-rose-500 bg-rose-500 text-white'
-                        : 'border-dv-border bg-white text-dv-text hover:bg-slate-50'
-                    } disabled:opacity-50`}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-semibold transition-colors ${offRouteEnabled
+                      ? 'border-rose-500 bg-rose-500 text-white'
+                      : 'border-dv-border bg-white text-dv-text hover:bg-slate-50'
+                      } disabled:opacity-50`}
                   >
                     Off-Route (~70m)
                   </button>
                   <button
                     type="button"
                     onClick={onToggleOfflineMap}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-semibold transition-colors ${
-                      forceOfflineGeoJson
-                        ? 'border-amber-500 bg-amber-100 text-amber-900'
-                        : 'border-dv-border bg-white text-dv-text hover:bg-slate-50'
-                    }`}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 font-semibold transition-colors ${forceOfflineGeoJson
+                      ? 'border-amber-500 bg-amber-100 text-amber-900'
+                      : 'border-dv-border bg-white text-dv-text hover:bg-slate-50'
+                      }`}
                   >
                     <WifiOff className="h-3.5 w-3.5" /> Offline Map
                   </button>
@@ -456,11 +449,10 @@ export function DemoControlCentre({
               key={id}
               type="button"
               onClick={() => setActiveTab(id)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
-                activeTab === id
-                  ? 'bg-dv-primary text-white'
-                  : 'text-dv-text-secondary hover:bg-slate-100'
-              }`}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${activeTab === id
+                ? 'bg-dv-primary text-white'
+                : 'text-dv-text-secondary hover:bg-slate-100'
+                }`}
             >
               <Icon className="h-3.5 w-3.5" />
               {label}
@@ -517,13 +509,12 @@ export function DemoControlCentre({
                       </div>
                       <div className="flex items-center gap-1.5 text-xs">
                         <span
-                          className={`rounded-full px-2.5 py-0.5 font-bold ${
-                            band === 'AUTO_MATCH'
-                              ? 'bg-emerald-50 text-emerald-800'
-                              : band === 'NEEDS_CONFIRMATION'
-                                ? 'bg-amber-50 text-amber-800'
-                                : 'bg-slate-100 text-dv-text-secondary'
-                          }`}
+                          className={`rounded-full px-2.5 py-0.5 font-bold ${band === 'AUTO_MATCH'
+                            ? 'bg-emerald-50 text-emerald-800'
+                            : band === 'NEEDS_CONFIRMATION'
+                              ? 'bg-amber-50 text-amber-800'
+                              : 'bg-slate-100 text-dv-text-secondary'
+                            }`}
                         >
                           {bandLabel}
                         </span>
@@ -617,11 +608,10 @@ export function DemoControlCentre({
                         <span className="rounded-full bg-blue-50 px-2 py-0.5 text-dv-primary">{voiceTrace.nluProvider}</span>
                       )}
                       <span
-                        className={`rounded-full px-2 py-0.5 font-semibold ${
-                          voiceTrace.status === 'NEEDS_CLARIFICATION'
-                            ? 'bg-amber-50 text-amber-800'
-                            : 'bg-emerald-50 text-emerald-800'
-                        }`}
+                        className={`rounded-full px-2 py-0.5 font-semibold ${voiceTrace.status === 'NEEDS_CLARIFICATION'
+                          ? 'bg-amber-50 text-amber-800'
+                          : 'bg-emerald-50 text-emerald-800'
+                          }`}
                       >
                         {voiceTrace.status === 'NEEDS_CLARIFICATION' ? 'Needs Clarification' : 'Saved'}
                       </span>
@@ -673,11 +663,10 @@ export function DemoControlCentre({
                   <div key={item.id} className="rounded-lg border border-dv-border bg-slate-50 p-2.5 text-xs space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
-                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                          item.source === 'FUSED' ? 'bg-emerald-100 text-emerald-800'
-                            : item.source === 'RIDER_MEMORY' ? 'bg-teal-100 text-teal-800'
-                              : 'bg-blue-100 text-blue-800'
-                        }`}>
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${item.source === 'FUSED' ? 'bg-emerald-100 text-emerald-800'
+                          : item.source === 'RIDER_MEMORY' ? 'bg-teal-100 text-teal-800'
+                            : 'bg-blue-100 text-blue-800'
+                          }`}>
                           {item.source === 'FUSED' ? 'Fused' : item.source === 'RIDER_MEMORY' ? 'Shared' : 'Route'}
                         </span>
                         <span className="text-dv-text-secondary">{item.language.toUpperCase()}</span>

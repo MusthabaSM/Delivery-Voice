@@ -394,8 +394,8 @@ export function IndiranagarMap({
     const resizeObs =
       typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(() => {
-            mapRef.current?.resize();
-          })
+          mapRef.current?.resize();
+        })
         : null;
     if (resizeObs && containerRef.current) {
       resizeObs.observe(containerRef.current);
@@ -595,11 +595,10 @@ export function IndiranagarMap({
       {/* Top Left Mode Badge */}
       <div className="pointer-events-none absolute left-2.5 top-2.5 flex flex-wrap items-center gap-1.5">
         <span
-          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold shadow-sm ${
-            engineMode === 'offline-geojson'
-              ? 'bg-amber-100 text-amber-950 border border-amber-300'
-              : 'bg-white/95 text-slate-800 border border-slate-200'
-          }`}
+          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold shadow-sm ${engineMode === 'offline-geojson'
+            ? 'bg-amber-100 text-amber-950 border border-amber-300'
+            : 'bg-white/95 text-slate-800 border border-slate-200'
+            }`}
         >
           {engineMode === 'offline-geojson' ? <WifiOff className="h-3 w-3" /> : <Wifi className="h-3 w-3 text-emerald-600" />}
           {engineMode === 'offline-geojson' ? 'Offline Map' : 'OpenFreeMap'}
@@ -637,11 +636,10 @@ export function IndiranagarMap({
               });
             }
           }}
-          className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold shadow-sm ${
-            followRider
-              ? 'border-slate-900 bg-slate-900 text-white'
-              : 'border-slate-300 bg-white/95 text-slate-800 hover:bg-slate-50'
-          }`}
+          className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold shadow-sm ${followRider
+            ? 'border-slate-900 bg-slate-900 text-white'
+            : 'border-slate-300 bg-white/95 text-slate-800 hover:bg-slate-50'
+            }`}
         >
           <Compass className="h-3.5 w-3.5" />
           {followRider ? 'Following' : 'Follow'}

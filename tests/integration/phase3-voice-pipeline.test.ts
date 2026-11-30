@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   applyLifecycleEvent,
   updatePartnerSessionState,
@@ -70,11 +70,26 @@ describe('Phase 3 PostgreSQL + PostGIS Voice Pipeline & Contextual Orchestration
     }
   });
 
+  const inFlightTxs = new Set<Promise<unknown>>();
+  let testGen = 0;
+
+  afterEach(async () => {
+    testGen += 1;
+    if (inFlightTxs.size > 0) {
+      await Promise.allSettled(Array.from(inFlightTxs));
+    }
+  });
+
   afterAll(async () => {
+    testGen += 1;
+    if (inFlightTxs.size > 0) {
+      await Promise.allSettled(Array.from(inFlightTxs));
+    }
     await pool?.end();
   });
 
   beforeEach(async () => {
+    testGen += 1;
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -89,17 +104,29 @@ describe('Phase 3 PostgreSQL + PostGIS Voice Pipeline & Contextual Orchestration
   });
 
   async function withTx<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
-    const client = await pool.connect();
+    const startGen = testGen;
+    const p = (async () => {
+      if (startGen !== testGen) {
+        throw new Error('Test aborted before transaction start');
+      }
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const out = await fn(client);
+        await client.query('COMMIT');
+        return out;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    })();
+    inFlightTxs.add(p);
     try {
-      await client.query('BEGIN');
-      const out = await fn(client);
-      await client.query('COMMIT');
-      return out;
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
+      return await p;
     } finally {
-      client.release();
+      inFlightTxs.delete(p);
     }
   }
 
